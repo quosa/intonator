@@ -1,0 +1,60 @@
+name: Intonator
+options:
+  bundleIdPrefix: fi.jussikuosa
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    # DEVELOPMENT_TEAM is passed by CI (APPLE_TEAM_ID repo variable); locally, pick your team in Xcode.
+
+packages:
+  IntonationCore:
+    path: ../IntonationCore
+  VerovioToolkit:
+    url: https://github.com/rism-digital/verovio
+    # Pinned to a commit: the package uses unsafe compiler flags, which SwiftPM
+    # only accepts from dependencies pinned to a branch or revision.
+    revision: 15ec0b94f3f26fc5ddd55c540b1acd657d83373b
+
+targets:
+  Intonator:
+    type: application
+    platform: iOS
+    sources:
+      - path: Intonator
+    dependencies:
+      - package: IntonationCore
+      - package: VerovioToolkit
+    info:
+      path: Intonator/Info.plist
+      properties:
+        CFBundleDisplayName: Intonator
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        NSMicrophoneUsageDescription: Intonator listens while you play to check the pitch of each note.
+        ITSAppUsesNonExemptEncryption: false
+        UILaunchScreen: {}
+        UIApplicationSupportsIndirectInputEvents: true
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: fi.jussikuosa.intonator
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        CODE_SIGN_STYLE: Automatic
+        ENABLE_PREVIEWS: YES
+    scheme:
+      gatherCoverageData: false

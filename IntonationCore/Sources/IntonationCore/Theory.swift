@@ -209,3 +209,42 @@ public enum Instrument: String, CaseIterable, Sendable {
         return t.octave
     }
 }
+
+// MARK: - Spelling
+
+extension SpelledPitch {
+    /// Spells a MIDI note in a key: scale tones as the key spells them, other notes with
+    /// sharps in sharp keys and flats in flat keys.
+    public static func spelling(midi: Int, in key: KeySignature) -> SpelledPitch {
+        let pc = ((midi % 12) + 12) % 12
+        func pitchClass(_ s: SpelledPitch) -> Int { ((s.step.naturalPitchClass + s.alter) % 12 + 12) % 12 }
+        func make(_ step: Step, _ alter: Int) -> SpelledPitch {
+            SpelledPitch(step, alter: alter, octave: (midi - step.naturalPitchClass - alter) / 12 - 1)
+        }
+        let majorTonic = KeySignature(fifths: key.fifths, mode: .major).tonic
+        if let s = Scale.spell(tonic: majorTonic, intervals: Scale.majorIntervals).first(where: { pitchClass($0) == pc }) {
+            return make(s.step, s.alter)
+        }
+        let sharps: [(Step, Int)] = [(.c, 0), (.c, 1), (.d, 0), (.d, 1), (.e, 0), (.f, 0),
+                                     (.f, 1), (.g, 0), (.g, 1), (.a, 0), (.a, 1), (.b, 0)]
+        let flats: [(Step, Int)] = [(.c, 0), (.d, -1), (.d, 0), (.e, -1), (.e, 0), (.f, 0),
+                                    (.g, -1), (.g, 0), (.a, -1), (.a, 0), (.b, -1), (.b, 0)]
+        let (step, alter) = (key.fifths < 0 ? flats : sharps)[pc]
+        return make(step, alter)
+    }
+}
+
+extension KeySignature {
+    /// Alteration the key signature gives each letter (e.g. D major: F and C are +1).
+    public var alterations: [SpelledPitch.Step: Int] {
+        let majorTonic = KeySignature(fifths: fifths, mode: .major).tonic
+        var out: [SpelledPitch.Step: Int] = [:]
+        for p in Scale.spell(tonic: majorTonic, intervals: Scale.majorIntervals) { out[p.step] = p.alter }
+        return out
+    }
+
+    /// Display name, e.g. "D major", "B minor", "Bb major".
+    public var name: String {
+        "\(tonic.name(style: .english, includeOctave: false)) \(mode.rawValue)"
+    }
+}
