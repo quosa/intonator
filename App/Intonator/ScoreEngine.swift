@@ -26,15 +26,13 @@ enum ScoreError: LocalizedError {
 /// Wraps Verovio: renders ABC / MusicXML / MEI to SVG and extracts the notes with their ids.
 @MainActor
 final class ScoreEngine {
-    private let resourcePath = VerovioResources.bundle.url(forResource: "data", withExtension: nil)?.path
+    private let toolkit: VerovioToolkit
 
-    /// A fresh toolkit for every piece. Verovio's ABC import keeps the previous piece's key
-    /// accidentals when a toolkit is reused: C major loaded after F major plays every B as B-flat,
-    /// which would show wrong note names and grade correct notes as wrong.
-    private func makeToolkit() -> VerovioToolkit {
-        let toolkit = VerovioToolkit()
-        if let resourcePath { _ = toolkit.setResourcePath(resourcePath) }
-        return toolkit
+    init() {
+        toolkit = VerovioToolkit()
+        if let url = VerovioResources.bundle.url(forResource: "data", withExtension: nil) {
+            _ = toolkit.setResourcePath(url.path)
+        }
     }
 
     /// - Parameters:
@@ -55,21 +53,22 @@ final class ScoreEngine {
             "pageMarginLeft": 40,
             "pageMarginRight": 40,
         ]
-        let toolkit = makeToolkit()
         _ = toolkit.setOptions(Self.json(options))
         guard toolkit.loadData(data) else { throw ScoreError.loadFailed(toolkit.getLog()) }
 
         let pageCount = max(1, toolkit.getPageCount())
         let pages = (1...pageCount).map { toolkit.renderToSVG($0, false) }
-        let midi = toolkit.renderToMIDI()      // also prepares the MIDI values used below
-        let key = Self.keySignature(fromMEI: toolkit.getMEI("{}"))
-        let notes = expectedNotes(toolkit, key: key)
+        let midi = toolkit.renderToMIDI()      // also prepares the MIDI values used as a fallback
+        let mei = toolkit.getMEI("{}")
+        let key = MEIReader.keySignature(mei)
+        let notes = expectedNotes(key: key, pitches: MEIReader.pitches(mei, key: key))
         guard !notes.isEmpty else { throw ScoreError.noNotes }
         return RenderedScore(svgPages: pages, notes: notes, key: key, midiBase64: midi)
     }
 
-    /// Notes in playing order, from Verovio's timemap (onsets in quarter notes) and MIDI values.
-    private func expectedNotes(_ toolkit: VerovioToolkit, key: KeySignature) -> [ExpectedNote] {
+    /// Notes in playing order: onsets (in quarter notes) from Verovio's timemap, pitches from
+    /// the written notes (`MEIReader`; Verovio's own MIDI pitches can be wrong for ABC input).
+    private func expectedNotes(key: KeySignature, pitches: [String: SpelledPitch]) -> [ExpectedNote] {
         guard let data = toolkit.renderToTimemap("{\"includeMeasures\": true}").data(using: .utf8),
               let entries = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] else { return [] }
 
@@ -85,27 +84,20 @@ final class ScoreEngine {
 
         var notes: [ExpectedNote] = []
         for onset in onsets {
-            guard let values = toolkit.getMIDIValuesForElement(onset.id).data(using: .utf8),
-                  let object = (try? JSONSerialization.jsonObject(with: values)) as? [String: Any],
-                  let pitch = (object["pitch"] as? NSNumber)?.intValue, pitch > 0 else { continue }
+            guard let pitch = pitches[onset.id] ?? midiPitch(of: onset.id, key: key) else { continue }
             let duration = max(0, (offsets[onset.id] ?? onset.qstamp) - onset.qstamp)
-            notes.append(ExpectedNote(id: onset.id,
-                                      pitch: SpelledPitch.spelling(midi: pitch, in: key),
-                                      onsetBeat: onset.qstamp,
-                                      durationBeats: duration,
-                                      measure: onset.measure))
+            notes.append(ExpectedNote(id: onset.id, pitch: pitch, onsetBeat: onset.qstamp,
+                                      durationBeats: duration, measure: onset.measure))
         }
         return notes.sorted { $0.onsetBeat < $1.onsetBeat }
     }
 
-    /// Reads the first key signature (`sig="2s"`, `key.sig="1f"`, `sig="0"`) from MEI.
-    static func keySignature(fromMEI mei: String) -> KeySignature {
-        guard let regex = try? NSRegularExpression(pattern: #"sig="(\d)([sf]?)""#),
-              let match = regex.firstMatch(in: mei, range: NSRange(mei.startIndex..., in: mei)),
-              let countRange = Range(match.range(at: 1), in: mei),
-              let count = Int(mei[countRange]) else { return KeySignature(fifths: 0) }
-        let flat = Range(match.range(at: 2), in: mei).map { mei[$0] == "f" } ?? false
-        return KeySignature(fifths: flat ? -count : count)
+    /// Fallback for notes MEIReader didn't find: Verovio's MIDI pitch, spelled in the key.
+    private func midiPitch(of id: String, key: KeySignature) -> SpelledPitch? {
+        guard let values = toolkit.getMIDIValuesForElement(id).data(using: .utf8),
+              let object = (try? JSONSerialization.jsonObject(with: values)) as? [String: Any],
+              let midi = (object["pitch"] as? NSNumber)?.intValue, midi > 0 else { return nil }
+        return SpelledPitch.spelling(midi: midi, in: key)
     }
 
     private static func json(_ object: [String: Any]) -> String {
