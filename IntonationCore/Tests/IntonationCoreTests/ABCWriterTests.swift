@@ -10,7 +10,7 @@ final class ABCWriterTests: XCTestCase {
         XCTAssertEqual(ABCWriter.pitch(SpelledPitch(.a, octave: 5), in: d), "a")
         XCTAssertEqual(ABCWriter.pitch(SpelledPitch(.e, octave: 6), in: d), "e'")
         XCTAssertEqual(ABCWriter.pitch(SpelledPitch(.a, octave: 3), in: d), "A,")
-        XCTAssertEqual(ABCWriter.pitch(SpelledPitch(.c, octave: 3), in: d), "C,")
+        XCTAssertEqual(ABCWriter.pitch(SpelledPitch(.c, octave: 3), in: d), "=C,")             // natural against the key
         XCTAssertEqual(ABCWriter.pitch(SpelledPitch(.b, alter: -1, octave: 4), in: KeySignature(fifths: 0)), "_B")
     }
 
