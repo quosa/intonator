@@ -59,7 +59,7 @@ This generates `App/Intonator.xcodeproj` and opens it in Xcode. Quit Xcode befor
 Then in Xcode:
 
 1. Pick the `Intonator` scheme and an iPad simulator, or your iPad.
-2. For a real iPad: under the target's **Signing & Capabilities**, choose your team. The bundle ID is `io.github.quosa.intonator`.
+2. For a real iPad: under the target's **Signing & Capabilities**, choose your team. The bundle ID is `fi.jussikuosa.intonator`.
 3. Run. The simulator uses the Mac's microphone, so you can try listening on the Mac.
 
 To see the score markings without playing, add launch arguments under **Product → Scheme → Edit Scheme → Run → Arguments**:
