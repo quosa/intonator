@@ -1,0 +1,461 @@
+"""Reference prototype of the IntonationCore analysis, in Python.
+
+Used to tune the algorithms and thresholds before (and alongside) the Swift
+implementation. Keep the logic in step with Sources/IntonationCore.
+
+    python3 -I tools/prototype/proto.py            # run the synthetic checks
+    python3 -I tools/prototype/proto.py take.wav 69 # analyse a recording as one note (MIDI 69 = A4)
+"""
+
+from __future__ import annotations
+
+import math
+import sys
+from dataclasses import dataclass, field
+
+import numpy as np
+
+SR = 48_000
+HOP = 256
+FRAME = 2048
+F_MIN = 120.0
+F_MAX = 1500.0
+YIN_THRESHOLD = 0.15
+
+
+# --------------------------------------------------------------------------- theory
+
+def midi_to_hz(midi: float, ref_a: float = 440.0) -> float:
+    return ref_a * 2.0 ** ((midi - 69) / 12.0)
+
+
+def cents(f: float, f_ref: float) -> float:
+    return 1200.0 * math.log2(f / f_ref)
+
+
+# --------------------------------------------------------------------------- synthesis
+
+def synth_bowed(cents_track, target_hz, sr=SR, harmonics=12, scratch_ms=0.0,
+                noise_db=-50.0, amp=0.3, seed=0):
+    """Sawtooth-like tone following a per-sample cents offset from target_hz.
+
+    cents_track: array of cents offsets, one per sample.
+    scratch_ms: length of a noisy bow attack at the start (tone fades in under it).
+    """
+    rng = np.random.default_rng(seed)
+    n = len(cents_track)
+    f = target_hz * 2.0 ** (np.asarray(cents_track) / 1200.0)
+    phase = 2 * np.pi * np.cumsum(f) / sr
+    tone = np.zeros(n)
+    for k in range(1, harmonics + 1):
+        if k * f.max() >= sr / 2:
+            break
+        tone += np.sin(k * phase) / k
+    tone *= amp / np.max(np.abs(tone))
+    out = tone
+    if scratch_ms > 0:
+        m = int(sr * scratch_ms / 1000)
+        env = np.ones(n)
+        env[:m] = np.linspace(0.0, 1.0, m)
+        burst = np.zeros(n)
+        burst[:m] = rng.normal(0, amp * 0.8, m) * np.linspace(1.0, 0.0, m)
+        out = tone * env + burst
+    out = out + rng.normal(0, amp * 10 ** (noise_db / 20), n)
+    return out
+
+
+def synth_pluck(target_hz, dur_s, sr=SR, harmonics=12, amp=0.4, seed=0):
+    rng = np.random.default_rng(seed)
+    n = int(sr * dur_s)
+    t = np.arange(n) / sr
+    out = np.zeros(n)
+    for k in range(1, harmonics + 1):
+        if k * target_hz >= sr / 2:
+            break
+        out += np.sin(2 * np.pi * k * target_hz * t) / k * np.exp(-t * (3.0 + 2.0 * k))
+    out *= amp / np.max(np.abs(out))
+    return out + rng.normal(0, amp * 1e-3, n)
+
+
+def track_const(c, ms, sr=SR):
+    return np.full(int(sr * ms / 1000), float(c))
+
+
+def track_glide(c0, c1, ms, sr=SR):
+    return np.linspace(c0, c1, int(sr * ms / 1000))
+
+
+def silence(ms, sr=SR, seed=1):
+    rng = np.random.default_rng(seed)
+    return rng.normal(0, 1e-4, int(sr * ms / 1000))
+
+
+# --------------------------------------------------------------------------- pitch tracking (YIN)
+
+@dataclass
+class Frame:
+    t: float          # seconds, centre of frame
+    f0: float         # Hz, 0 if none
+    conf: float       # 0..1 (1 - aperiodicity)
+    rms: float
+
+
+def yin_frame(x: np.ndarray, sr: int = SR, threshold: float = YIN_THRESHOLD):
+    """Returns (f0, confidence). x has length FRAME."""
+    tau_min = int(sr / F_MAX)
+    tau_max = min(int(sr / F_MIN) + 1, len(x) // 2)
+    w = len(x) - tau_max
+    d = np.zeros(tau_max + 1)
+    x0 = x[:w]
+    for tau in range(1, tau_max + 1):
+        diff = x0 - x[tau:tau + w]
+        d[tau] = np.dot(diff, diff)
+    cmnd = np.ones(tau_max + 1)
+    running = np.cumsum(d[1:])
+    cmnd[1:] = d[1:] * np.arange(1, tau_max + 1) / np.maximum(running, 1e-12)
+
+    tau_est = -1
+    tau = tau_min
+    while tau <= tau_max:
+        if cmnd[tau] < threshold:
+            while tau + 1 <= tau_max and cmnd[tau + 1] < cmnd[tau]:
+                tau += 1
+            tau_est = tau
+            break
+        tau += 1
+    if tau_est < 0:
+        tau_est = tau_min + int(np.argmin(cmnd[tau_min:tau_max + 1]))
+    # parabolic interpolation
+    if 1 <= tau_est < tau_max:
+        a, b, c = cmnd[tau_est - 1], cmnd[tau_est], cmnd[tau_est + 1]
+        denom = a - 2 * b + c
+        shift = 0.5 * (a - c) / denom if abs(denom) > 1e-12 else 0.0
+    else:
+        shift = 0.0
+    conf = float(max(0.0, 1.0 - cmnd[tau_est]))
+    return sr / (tau_est + shift), conf
+
+
+def track(signal: np.ndarray, sr: int = SR) -> list[Frame]:
+    frames = []
+    for start in range(0, len(signal) - FRAME + 1, HOP):
+        x = signal[start:start + FRAME]
+        rms = float(np.sqrt(np.mean(x * x)))
+        if rms < 1e-3:
+            frames.append(Frame((start + FRAME / 2) / sr, 0.0, 0.0, rms))
+            continue
+        f0, conf = yin_frame(x, sr)
+        frames.append(Frame((start + FRAME / 2) / sr, f0, conf, rms))
+    return frames
+
+
+# --------------------------------------------------------------------------- note analysis
+
+@dataclass
+class Thresholds:
+    confidence: float = 0.80        # frames below this are bow scratch / noise
+    settle_tol: float = 15.0        # cents: "settled" band half-width
+    min_plateau_ms: float = 80.0    # a 'wrong' plateau before a late correction
+    clean_ms: float = 80.0
+    audible_ms: float = 150.0
+    tail_ms: float = 80.0           # drift must last at least this long
+    pizz_window_ms: float = 150.0
+    pitch_good: float = 10.0
+    pitch_bad: float = 25.0
+    steady_good: float = 6.0
+    steady_bad: float = 12.0
+
+
+@dataclass
+class NoteResult:
+    held_cents: float | None
+    start_cents: float | None = None
+    settle_ms: float = 0.0
+    approach: str = "clean"          # clean | scoop | lateCorrection | unsteady | pizz
+    wrong_plateau_cents: float | None = None
+    drift_cents: float | None = None
+    steadiness: float = 0.0          # SD in cents over the settled part
+    grades: dict = field(default_factory=dict)
+
+
+def _median_filter(v: np.ndarray, k: int = 5) -> np.ndarray:
+    if len(v) < k:
+        return v.copy()
+    pad = k // 2
+    p = np.pad(v, pad, mode="edge")
+    return np.array([np.median(p[i:i + k]) for i in range(len(v))])
+
+
+def _longest_band_run(c: np.ndarray, band: float) -> tuple[int, int]:
+    """Longest [i, j) with max - min <= band."""
+    best = (0, 0)
+    n = len(c)
+    j = 0
+    for i in range(n):
+        j = max(j, i)
+        lo = hi = c[i]
+        k = i
+        while k < n:
+            lo = min(lo, c[k]); hi = max(hi, c[k])
+            if hi - lo > band:
+                break
+            k += 1
+        if k - i > best[1] - best[0]:
+            best = (i, k)
+    return best
+
+
+def _fit_slope(t: np.ndarray, c: np.ndarray) -> float:
+    """Least-squares slope of c over t (cents per second)."""
+    tm, cm = t.mean(), c.mean()
+    den = float(np.sum((t - tm) ** 2))
+    return float(np.sum((t - tm) * (c - cm)) / den) if den > 0 else 0.0
+
+
+def _grade(value: float, good: float, bad: float) -> int:
+    v = abs(value)
+    return 0 if v <= good else (1 if v <= bad else 2)
+
+
+def analyze_note(frames: list[Frame], target_hz: float, th: Thresholds = Thresholds(),
+                 pizz: bool = False) -> NoteResult:
+    conf = [f for f in frames if f.conf >= th.confidence and f.f0 > 0]
+    if len(conf) < 3:
+        return NoteResult(held_cents=None, approach="none")
+    # leading/trailing scratch removal: keep from first to last confident frame
+    t = np.array([f.t for f in conf])
+    c = _median_filter(np.array([cents(f.f0, target_hz) for f in conf]))
+    hop_ms = float(np.min(np.diff(t))) * 1000   # smallest gap; unvoiced frames may sit between
+
+    if pizz:
+        sel = c[(t - t[0]) * 1000 <= th.pizz_window_ms]
+        held = float(np.median(sel))
+        r = NoteResult(held_cents=held, start_cents=float(c[0]), approach="pizz")
+        r.grades = {"pitch": _grade(held, th.pitch_good, th.pitch_bad)}
+        return r
+
+    i0, i1 = _longest_band_run(c, 2 * th.settle_tol)
+    plateau_ms = (i1 - i0) * hop_ms
+    total_ms = len(c) * hop_ms
+    start_cents = float(np.median(c[:3]))
+
+    if plateau_ms < max(100.0, 0.4 * total_ms):
+        held = float(np.median(c))
+        r = NoteResult(held_cents=held, start_cents=start_cents, approach="unsteady",
+                       steadiness=float(np.std(c)))
+    else:
+        held = float(np.median(c[i0:i1]))
+        # refine plateau ends to the +-tol band around the held pitch
+        while i0 < i1 and abs(c[i0] - held) > th.settle_tol:
+            i0 += 1
+        while i1 > i0 and abs(c[i1 - 1] - held) > th.settle_tol:
+            i1 -= 1
+        settle_ms = (t[i0] - t[0]) * 1000
+        approach = "clean"
+        wrong = None
+        if settle_ms > th.clean_ms:
+            # narrower band than the held plateau, so a steady glide is not
+            # mistaken for a wrong plateau
+            a0, a1 = _longest_band_run(c[:i0], th.settle_tol)
+            if (a1 - a0) * hop_ms >= th.min_plateau_ms and \
+                    abs(_fit_slope(t[a0:a1], c[a0:a1])) * (t[a1 - 1] - t[a0]) <= th.settle_tol / 2:
+                wrong_med = float(np.median(c[a0:a1]))
+                if abs(wrong_med - held) > 2 * th.settle_tol:
+                    approach, wrong = "lateCorrection", wrong_med
+            if approach == "clean":
+                approach = "scoop"
+        drift = None
+        tail = c[i1:]
+        if len(tail) * hop_ms >= th.tail_ms and abs(np.median(tail) - held) > th.settle_tol:
+            drift = float(np.median(tail) - held)
+        r = NoteResult(held_cents=held, start_cents=start_cents, settle_ms=float(settle_ms),
+                       approach=approach, wrong_plateau_cents=wrong, drift_cents=drift,
+                       steadiness=float(np.std(c[i0:])))
+    r.grades = {
+        "pitch": _grade(r.held_cents, th.pitch_good, th.pitch_bad),
+        "approach": 0 if r.approach in ("clean", "unsteady") else _grade(r.settle_ms, th.clean_ms, th.audible_ms),
+        "steadiness": _grade(r.steadiness, th.steady_good, th.steady_bad),
+    }
+    if r.drift_cents is not None:
+        r.grades["steadiness"] = max(r.grades["steadiness"], 1)
+    return r
+
+
+# --------------------------------------------------------------------------- segmentation
+
+@dataclass
+class SegParams:
+    confidence: float = 0.80
+    gap_ms: float = 20.0           # low-confidence / silent run that separates notes
+    change_cents: float = 70.0     # stable pitch this far from the current note starts a new one
+    change_ms: float = 40.0
+    min_note_ms: float = 60.0
+
+
+def segment(frames: list[Frame], p: SegParams = SegParams()) -> list[tuple[int, int]]:
+    """Split a frame stream into note segments [start, end) of frame indices.
+
+    Boundaries: a run of non-confident frames (bow change, silence, rest), or a
+    sustained jump in pitch (slur to a new note). Small glides inside a note
+    (scoops, late corrections < change_cents) stay in one segment.
+    """
+    if not frames:
+        return []
+    hop_ms = (frames[1].t - frames[0].t) * 1000 if len(frames) > 1 else HOP / SR * 1000
+    gap_n = max(1, round(p.gap_ms / hop_ms))
+    chg_n = max(1, round(p.change_ms / hop_ms))
+    min_n = max(1, round(p.min_note_ms / hop_ms))
+    good = [f.conf >= p.confidence and f.f0 > 0 for f in frames]
+    segs = []
+    i, n = 0, len(frames)
+    while i < n:
+        while i < n and not good[i]:
+            i += 1
+        if i >= n:
+            break
+        start = i
+        bad_run = 0
+        ref = None             # reference pitch (midi float) of current note, once established
+        hist = []
+        j = i
+        while j < n:
+            if not good[j]:
+                bad_run += 1
+                j += 1
+                if bad_run >= gap_n:
+                    break
+                continue
+            bad_run = 0
+            m = 69 + 12 * math.log2(frames[j].f0 / 440.0)
+            hist.append(m)
+            if ref is None and len(hist) >= min_n:
+                ref = float(np.median(hist[-min_n:]))
+            if ref is not None and len(hist) > chg_n:
+                recent = hist[-chg_n:]
+                if all(abs(x - ref) * 100 > p.change_cents for x in recent) and \
+                        (max(recent) - min(recent)) * 100 < p.change_cents:
+                    j = j - chg_n + 1
+                    break
+                if len(hist) % min_n == 0:
+                    ref = float(np.median(hist[-min_n:]))
+            j += 1
+        end = j - bad_run if bad_run else j
+        if end - start >= min_n:
+            segs.append((start, end))
+        i = j
+    return segs
+
+
+# --------------------------------------------------------------------------- checks
+
+def _note(sig, target_hz):
+    return analyze_note(track(sig), target_hz)
+
+
+def run_checks():
+    a4 = midi_to_hz(69)
+    c3 = midi_to_hz(48)
+    ok = True
+
+    def check(name, cond, info=""):
+        nonlocal ok
+        ok &= bool(cond)
+        print(f"{'PASS' if cond else 'FAIL'}  {name}  {info}")
+
+    for off in (0, 7, -12, 30):
+        r = _note(synth_bowed(track_const(off, 500), a4), a4)
+        check(f"steady {off:+}c held", abs(r.held_cents - off) < 2, f"held={r.held_cents:.2f} {r.approach}")
+
+    r = _note(synth_bowed(track_const(5, 500), c3), c3)
+    check("viola C3 steady +5c", abs(r.held_cents - 5) < 2, f"held={r.held_cents:.2f}")
+
+    r = _note(synth_bowed(track_const(0, 500), a4, scratch_ms=40), a4)
+    check("scratch then steady -> clean", r.approach == "clean" and abs(r.held_cents) < 2,
+          f"{r.approach} settle={r.settle_ms:.0f} held={r.held_cents:.2f}")
+
+    r = _note(synth_bowed(np.concatenate([track_glide(-60, 0, 150), track_const(0, 450)]), a4, scratch_ms=20), a4)
+    check("glide -60->0 /150ms -> scoop", r.approach == "scoop" and 80 < r.settle_ms < 160,
+          f"{r.approach} settle={r.settle_ms:.0f} start={r.start_cents:.0f} held={r.held_cents:.2f}")
+
+    r = _note(synth_bowed(np.concatenate([track_glide(-60, 0, 40), track_const(0, 450)]), a4), a4)
+    check("fast fix 40ms -> clean", r.approach == "clean", f"{r.approach} settle={r.settle_ms:.0f}")
+
+    r = _note(synth_bowed(np.concatenate([track_const(-40, 200), track_glide(-40, 0, 20), track_const(0, 400)]), a4), a4)
+    check("plateau -40 then 0 -> lateCorrection", r.approach == "lateCorrection",
+          f"{r.approach} wrong={r.wrong_plateau_cents} settle={r.settle_ms:.0f}")
+
+    r = _note(synth_bowed(np.concatenate([track_const(0, 350), track_glide(0, -35, 100), track_const(-35, 200)]), a4), a4)
+    check("drift 0 -> -35", r.drift_cents is not None and r.drift_cents < -20,
+          f"{r.approach} drift={r.drift_cents} held={r.held_cents:.1f}")
+
+    tt = np.arange(int(SR * 0.6)) / SR
+    r = _note(synth_bowed(20 * np.sin(2 * np.pi * 6 * tt), a4), a4)
+    check("6Hz +-20c wobble -> unsteady", r.grades["steadiness"] == 2,
+          f"{r.approach} sd={r.steadiness:.1f} held={r.held_cents:.1f}")
+
+    fr = track(synth_bowed(track_const(0, 400), midi_to_hz(55), harmonics=30))
+    f0s = np.array([f.f0 for f in fr if f.conf > 0.8])
+    check("rich G3 no octave errors", np.all(np.abs(1200 * np.log2(f0s / midi_to_hz(55))) < 50),
+          f"min={f0s.min():.1f} max={f0s.max():.1f}")
+
+    r = analyze_note(track(synth_pluck(midi_to_hz(62), 0.5)), midi_to_hz(62), pizz=True)
+    check("pizz D4 pitch found", r.held_cents is not None and abs(r.held_cents) < 3, f"held={r.held_cents}")
+
+    r = _note(synth_bowed(np.concatenate([track_glide(50, 0, 200), track_const(0, 400)]), a4, scratch_ms=20), a4)
+    check("scoop from above -> scoop", r.approach == "scoop" and r.start_cents > 15,
+          f"{r.approach} start={r.start_cents:.0f} settle={r.settle_ms:.0f}")
+
+    r = _note(synth_bowed(np.concatenate([track_glide(-60, 0, 300), track_const(0, 400)]), a4), a4)
+    check("slow glide 300ms -> scoop (not lateCorrection)", r.approach == "scoop",
+          f"{r.approach} settle={r.settle_ms:.0f}")
+
+    r = _note(synth_bowed(track_const(-8, 500), a4, noise_db=-25, scratch_ms=30), a4)
+    check("noisy (-25 dB) steady -8c", abs(r.held_cents + 8) < 3 and r.approach == "clean",
+          f"held={r.held_cents:.1f} {r.approach} sd={r.steadiness:.1f}")
+
+    r = _note(synth_bowed(track_const(10, 500), c3, scratch_ms=40), c3)
+    check("viola C3 with scratch", abs(r.held_cents - 10) < 2 and r.approach == "clean",
+          f"held={r.held_cents:.1f} {r.approach} settle={r.settle_ms:.0f}")
+
+    # segmentation
+    d5, e5 = midi_to_hz(74), midi_to_hz(76)
+    sig = np.concatenate([
+        synth_bowed(track_const(0, 300), a4, scratch_ms=20),
+        silence(40),
+        synth_bowed(track_const(0, 300), a4, scratch_ms=20, seed=2),   # repeated note after bow change
+        synth_bowed(track_const(0, 300), d5, seed=3),                  # slur-ish: abrupt change, no gap
+    ])
+    segs = segment(track(sig))
+    check("segment: 3 notes (gap, repeat, change)", len(segs) == 3, f"{len(segs)} {segs}")
+
+    sig = synth_bowed(np.concatenate([track_glide(-60, 0, 150), track_const(0, 400)]), a4)
+    segs = segment(track(sig))
+    check("segment: scoop stays one note", len(segs) == 1, f"{segs}")
+
+    sig = np.concatenate([synth_bowed(track_const(0, 300), d5), synth_bowed(track_const(0, 300), e5, seed=4)])
+    segs = segment(track(sig))
+    check("segment: whole-tone slur splits", len(segs) == 2, f"{segs}")
+
+    cs5 = midi_to_hz(73)
+    sig = np.concatenate([synth_bowed(track_const(0, 300), cs5), synth_bowed(track_const(0, 300), d5, seed=5)])
+    segs = segment(track(sig))
+    check("segment: semitone slur splits", len(segs) == 2, f"{segs}")
+
+    sig = synth_bowed(np.concatenate([track_const(-40, 200), track_glide(-40, 0, 20), track_const(0, 400)]), a4)
+    segs = segment(track(sig))
+    check("segment: late correction (40c) stays one note", len(segs) == 1, f"{segs}")
+    return ok
+
+
+if __name__ == "__main__":
+    if len(sys.argv) == 3:
+        import wave
+        with wave.open(sys.argv[1]) as w:
+            sr = w.getframerate()
+            data = np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16).astype(float) / 32768
+            if w.getnchannels() > 1:
+                data = data.reshape(-1, w.getnchannels()).mean(axis=1)
+        frames = track(data, sr)
+        print(analyze_note(frames, midi_to_hz(float(sys.argv[2]))))
+    else:
+        sys.exit(0 if run_checks() else 1)
