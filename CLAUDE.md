@@ -19,7 +19,7 @@ The full spec, with decisions and milestones, is in `docs/SPEC.md`. Read it befo
 ```sh
 cd IntonationCore && swift test          # unit tests (synthetic signals)
 python3 -I tools/prototype/proto.py      # prototype checks (needs numpy)
-cd App && xcodegen generate && open Intonator.xcodeproj   # app (macOS, brew install xcodegen)
+App/open-xcode.sh                        # app: generate project, open Xcode (macOS, needs xcodegen)
 ```
 
 CI:

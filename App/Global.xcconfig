@@ -1,0 +1,4 @@
+// Applied to every target, including Swift packages, when Xcode is started via open-xcode.sh.
+// Verovio's C++ (std::format with floating point) needs iOS 16.3+, but its package
+// declares iOS 16.0, so Xcode would otherwise build it for 16.0 and fail.
+IPHONEOS_DEPLOYMENT_TARGET = 17.0

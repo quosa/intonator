@@ -38,7 +38,7 @@ final class ScoreEngine {
     /// - Parameters:
     ///   - zoom: Verovio scale in percent; larger means bigger notes and fewer bars per line.
     ///   - widthPoints: width of the view the score is shown in.
-    func render(_ data: String, widthPoints: Double, zoom: Int = 55) throws -> RenderedScore {
+    func render(_ data: String, widthPoints: Double, zoom: Int = 75) throws -> RenderedScore {
         let options: [String: Any] = [
             "scale": zoom,
             "pageWidth": max(600, Int(widthPoints * 100 / Double(zoom))),
@@ -52,7 +52,6 @@ final class ScoreEngine {
             "pageMarginBottom": 80,
             "pageMarginLeft": 40,
             "pageMarginRight": 40,
-            "spacingSystem": 18,
         ]
         _ = toolkit.setOptions(Self.json(options))
         guard toolkit.loadData(data) else { throw ScoreError.loadFailed(toolkit.getLog()) }

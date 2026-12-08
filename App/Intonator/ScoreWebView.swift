@@ -99,18 +99,33 @@ struct ScoreWebView: UIViewRepresentable {
           e.setAttribute('class', 'imark');
           return e;
         }
+        function staffLines(staff) {
+          let top = Infinity, bottom = -Infinity;
+          for (const p of staff.querySelectorAll(':scope > path')) {
+            const b = p.getBBox();
+            top = Math.min(top, b.y);
+            bottom = Math.max(bottom, b.y + b.height);
+          }
+          return top < Infinity ? { top, bottom } : null;
+        }
+        // Measure before drawing anything: overlays live inside the staff and would grow its box.
         function geometry(note) {
           const head = note.querySelector('.notehead') || note;
-          const hb = head.getBBox();
-          const staff = note.closest('g.staff');
-          const sb = staff ? staff.getBBox() : hb;
+          const hb = head.getBBox(), nb = note.getBBox();
+          const staff = note.closest('.staff');
+          const lines = staff ? staffLines(staff) : null;
           const w = hb.width > 0 ? hb.width : 100;
-          return { hb, sb, w, cx: hb.x + hb.width / 2, cy: hb.y + hb.height / 2, parent: note.parentNode };
+          return {
+            hb, w, cx: hb.x + hb.width / 2, cy: hb.y + hb.height / 2,
+            top: Math.min(lines ? lines.top : nb.y, nb.y),
+            bottom: Math.max(lines ? lines.bottom : nb.y + nb.height, nb.y + nb.height),
+            parent: note.parentNode
+          };
         }
         function arrows(g, m) {
           const h = g.w * 0.7, hw = g.w * 0.45, color = COLORS[m.pitchLevel];
           for (let i = 0; i < m.pitchLevel; i++) {
-            const b = g.sb.y - g.w * 0.5 - i * (h + g.w * 0.2);
+            const b = g.top - g.w * 0.5 - i * (h + g.w * 0.2);
             const pts = m.pitchDir > 0
               ? `${g.cx - hw},${b} ${g.cx + hw},${b} ${g.cx},${b - h}`
               : `${g.cx - hw},${b - h} ${g.cx + hw},${b - h} ${g.cx},${b}`;
@@ -128,7 +143,7 @@ struct ScoreWebView: UIViewRepresentable {
         }
         function label(g, text) {
           const t = el('text', {
-            x: g.cx, y: g.sb.y + g.sb.height + g.w * 1.4, 'font-size': g.w * 1.1,
+            x: g.cx, y: g.bottom + g.w * 1.6, 'font-size': g.w * 1.1,
             'text-anchor': 'middle', fill: '#5F5E5A', 'font-family': '-apple-system, Helvetica, sans-serif'
           });
           t.textContent = text;
@@ -137,17 +152,21 @@ struct ScoreWebView: UIViewRepresentable {
         function applyState(state, scroll) {
           document.querySelectorAll('.imark').forEach(e => e.remove());
           document.querySelectorAll('g.note').forEach(n => n.classList.remove('g0', 'g1', 'g2', 'gx', 'cur'));
-          for (const [id, m] of Object.entries(state.marks || {})) {
+          const marks = state.marks || {}, names = state.names || {};
+          const geo = {};
+          for (const id of new Set([...Object.keys(marks), ...Object.keys(names)])) {
             const note = document.getElementById(id);
-            if (!note) continue;
-            note.classList.add(m.grade < 0 ? 'gx' : 'g' + m.grade);
-            const g = geometry(note);
+            if (note) geo[id] = geometry(note);
+          }
+          for (const [id, m] of Object.entries(marks)) {
+            const g = geo[id];
+            if (!g) continue;
+            document.getElementById(id).classList.add(m.grade < 0 ? 'gx' : 'g' + m.grade);
             if (m.pitchLevel > 0) arrows(g, m);
             if (m.scoopFrom !== 0) hook(g, m);
           }
-          for (const [id, text] of Object.entries(state.names || {})) {
-            const note = document.getElementById(id);
-            if (note) label(geometry(note), text);
+          for (const [id, text] of Object.entries(names)) {
+            if (geo[id]) label(geo[id], text);
           }
           if (state.current) {
             const note = document.getElementById(state.current);
