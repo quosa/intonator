@@ -8,16 +8,24 @@ The full spec, with decisions and milestones, is in `docs/SPEC.md`. Read it befo
 
 - `IntonationCore/`: Swift package with all audio analysis and grading. Pure Swift; uses Accelerate only behind `#if canImport(Accelerate)`, so it builds and tests on Linux too.
 - `tools/prototype/proto.py`: NumPy reference implementation of the same analysis. Use it to tune thresholds and to analyse real recordings (`python3 -I tools/prototype/proto.py take.wav 69`).
-- `App/`: SwiftUI app (not started yet; milestone 1 in the spec).
+- `App/`: SwiftUI app. `project.yml` is the XcodeGen spec; the Xcode project and `Info.plist` are generated, not committed. Verovio (score rendering) comes in via SwiftPM, pinned to a commit.
+  - `ScoreEngine`: Verovio → SVG pages + `ExpectedNote`s (timemap + MIDI values)
+  - `ScoreWebView`: SVG in a WKWebView; JS `applyState` colours notes and draws arrows, scoop hooks and names
+  - `AudioListener`: mic → `PitchTracker` → `WaitModeFollower` on a background queue
+  - `PracticeSession`: app state, settings, feedback text
 
 ## Commands
 
 ```sh
 cd IntonationCore && swift test          # unit tests (synthetic signals)
 python3 -I tools/prototype/proto.py      # prototype checks (needs numpy)
+cd App && xcodegen generate && open Intonator.xcodeproj   # app (macOS, brew install xcodegen)
 ```
 
-CI (`.github/workflows/core.yml`) runs the Swift tests on Linux and macOS and the prototype checks.
+CI:
+- `core.yml`: Swift tests on Linux and macOS, prototype checks.
+- `app.yml`: builds the app for an iPad simulator and uploads screenshots of the `-demo` launch mode (sample marks) as an artifact. Check them after UI changes.
+- `release.yml` (manual): signed build to TestFlight or an Ad Hoc .ipa, using the App Store Connect API key secrets.
 
 ## Conventions
 
