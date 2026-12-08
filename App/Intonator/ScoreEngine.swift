@@ -26,13 +26,15 @@ enum ScoreError: LocalizedError {
 /// Wraps Verovio: renders ABC / MusicXML / MEI to SVG and extracts the notes with their ids.
 @MainActor
 final class ScoreEngine {
-    private let toolkit: VerovioToolkit
+    private let resourcePath = VerovioResources.bundle.url(forResource: "data", withExtension: nil)?.path
 
-    init() {
-        toolkit = VerovioToolkit()
-        if let url = VerovioResources.bundle.url(forResource: "data", withExtension: nil) {
-            _ = toolkit.setResourcePath(url.path)
-        }
+    /// A fresh toolkit for every piece. Verovio's ABC import keeps the previous piece's key
+    /// accidentals when a toolkit is reused: C major loaded after F major plays every B as B-flat,
+    /// which would show wrong note names and grade correct notes as wrong.
+    private func makeToolkit() -> VerovioToolkit {
+        let toolkit = VerovioToolkit()
+        if let resourcePath { _ = toolkit.setResourcePath(resourcePath) }
+        return toolkit
     }
 
     /// - Parameters:
@@ -53,6 +55,7 @@ final class ScoreEngine {
             "pageMarginLeft": 40,
             "pageMarginRight": 40,
         ]
+        let toolkit = makeToolkit()
         _ = toolkit.setOptions(Self.json(options))
         guard toolkit.loadData(data) else { throw ScoreError.loadFailed(toolkit.getLog()) }
 
@@ -60,13 +63,13 @@ final class ScoreEngine {
         let pages = (1...pageCount).map { toolkit.renderToSVG($0, false) }
         let midi = toolkit.renderToMIDI()      // also prepares the MIDI values used below
         let key = Self.keySignature(fromMEI: toolkit.getMEI("{}"))
-        let notes = expectedNotes(key: key)
+        let notes = expectedNotes(toolkit, key: key)
         guard !notes.isEmpty else { throw ScoreError.noNotes }
         return RenderedScore(svgPages: pages, notes: notes, key: key, midiBase64: midi)
     }
 
     /// Notes in playing order, from Verovio's timemap (onsets in quarter notes) and MIDI values.
-    private func expectedNotes(key: KeySignature) -> [ExpectedNote] {
+    private func expectedNotes(_ toolkit: VerovioToolkit, key: KeySignature) -> [ExpectedNote] {
         guard let data = toolkit.renderToTimemap("{\"includeMeasures\": true}").data(using: .utf8),
               let entries = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] else { return [] }
 
