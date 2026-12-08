@@ -19,7 +19,9 @@ packages:
     url: https://github.com/rism-digital/verovio
     # Pinned to a commit: the package uses unsafe compiler flags, which SwiftPM
     # only accepts from dependencies pinned to a branch or revision.
-    revision: 15ec0b94f3f26fc5ddd55c540b1acd657d83373b
+    #revision: 15ec0b94f3f26fc5ddd55c540b1acd657d83373b
+    # This one includes the ABC loader fix:
+    revision: dcdb1881209a86b4a286099a7f9306d1cf9a8340
 
 targets:
   Intonator:
