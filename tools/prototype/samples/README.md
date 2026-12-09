@@ -25,8 +25,22 @@ CI fetches the `core` set only (`.github/workflows/core.yml`, job `prototype`).
 | `violin-d5.wav` | core | one sustained D5, about A=442 | `run_checks`: "real D5" checks (one note, near A=440, graded good at A=442, steady) |
 | `violin-g4-bad-pitch.wav` | core | G4 that slides up from about 60 cents flat | `run_checks`: "real G4 bad pitch" checks (scoop, bad approach, settled pitch fine). Also in the `badly` pack. |
 | `violin-single-notes/` | core | 141 single notes, A=442. Only the 73 `violin-<note>.wav` files are used; the `overall-quality-of-single-note-*` names drop the "sharp", so the note cannot be read from the name | `check_single_note_pack`: target note parsed from the file name; name matches, held pitch within 35 cents, median error under 10 cents, at most 5% flagged as non-clean approach. Notes above `F_MAX` (G6) are skipped. Override the directory with `$VIOLIN_SINGLE_NOTES_DIR`. |
-| `hoochie_violin.wav` | core | 55 s solo, "Streets of Cairo" impression | no check. For manual use: `python3 -I tools/prototype/proto.py --notes <file> [--expect "D4 E4 ..."]` |
+| `hoochie_violin.wav` | core | 55 s solo, "Streets of Cairo" impression | `check_hoochie`: 17 per-figure cases (`HOOCHIE_CASES` in `proto.py`), each a short run of the tune with its expected notes. Also usable by hand: `python3 -I tools/prototype/proto.py --notes <file> [--expect "D4 E4 ..."]` |
 | `violin-single-notes-played-badly/` | badly | 658 notes with a named defect (`bad-pitch`, `bad-attack`, `bad-dynamics*`, `bad-richness`, `bad-timbre`) | `check_played_badly_pack`: only `bad-pitch` (caught in at least 90%) and `bad-dynamics-tremolo` (flagged unsteady in at least 50%). The other defects and the `overall-quality-*` files are unused. Override with `$VIOLIN_SINGLE_NOTES_BADLY_DIR`. |
+
+### Known issues in the hoochie cases
+
+Cases flagged `known_issue` print `XFAIL` instead of failing, and **fail once they start passing**, so the
+flag gets removed when a fix lands. Today there are two causes:
+
+- **E and F slur into one note** (4 cases). A slow glide up a semitone, often with vibrato, merges the two
+  notes. It happens in some places (8.1 s, 19 s, 24 s, 35 s) but not others (39 s), so it depends on the
+  glide. Reported as one note near the average pitch, so the grade for it is wrong too.
+- **Octave error after a jump up** (1 case, 16.0-16.5 s). The tracker reports D4 and E4 for notes that
+  are really D5 and E5 (a spectrum check shows no energy at E4).
+
+The score itself (songscription.ai, picture only) was read by hand; bars 20-23 (26-31 s) are left out of
+the cases because the performance there does not line up with it, and the closing cadence after 46 s is not in the score.
 
 Nothing on the Swift side (`IntonationCore`) uses these yet. A check added to `proto.py` should get
 the same behaviour in the Swift tests when it covers an algorithm change.

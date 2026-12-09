@@ -477,6 +477,56 @@ def check_played_badly_pack(check) -> None:
               trem_flagged / trem_total >= 0.50, f"{trem_flagged} of {trem_total}")
 
 
+# "The Streets of Cairo" impression (Freesound 42954, samples/hoochie_violin.wav), notes from a
+# songscription.ai transcription (2/4, D minor, 94 bpm). The player does the tune three times:
+# 0-16 s as written, 16-31 s an octave up (bars 12-23), 31-46 s as written again, then a
+# closing cadence that is not in the score. Each case is one figure with its expected notes
+# (repeated pitches merged, because the segmenter merges them too; the 32nd-note ornament in
+# "E. F E" is too short to be detected and is not expected). Windows are onset times in seconds.
+# known_issue = the detector currently gets this wrong; if it starts passing, the check fails
+# so the flag gets removed (see the README for what each issue is).
+HOOCHIE_CASES = [
+    # name, from s, to s, expected notes, known issue
+    ("pass 1: opening D E F E D E (bars 0-2)", 0.0, 3.5, "D4 E4 F4 E4 D4 E4", None),
+    ("pass 1: F A E F (bar 3)", 3.5, 4.8, "F4 A4 E4 F4", None),
+    ("pass 1: D F G A, A repeated as 16ths (bars 4-5)", 4.8, 7.75, "D4 F4 G4 A4", None),
+    ("pass 1: G E F, slurred E to F (bar 6)", 7.75, 8.7, "G4 E4 F4", "E and F slur into one note"),
+    ("pass 1: G F D E (bars 7-8)", 8.7, 11.3, "G4 F4 D4 E4", None),
+    ("pass 1: F E D E (bars 9-10)", 11.3, 13.9, "F4 E4 D4 E4", None),
+    ("pass 1: F A E F (bar 11)", 13.9, 15.2, "F4 A4 E4 F4", None),
+    ("pass 2: jump up, D4 D5 E5 F5 E5 (bars 12-13)", 15.2, 17.9, "D4 D5 E5 F5 E5", "octave error after a jump up"),
+    ("pass 2: D5 E5 F5 A5 E5 F5 (bars 14-15)", 17.9, 20.4, "D5 E5 F5 A5 E5 F5", "E and F slur into one note"),
+    ("pass 2: D5 F5 G5 A5 (bars 16-17)", 20.4, 23.3, "D5 F5 G5 A5", None),
+    ("pass 2: G5 E5 F5 G5 (bars 18-19)", 23.3, 25.8, "G5 E5 F5 G5", "E and F slur into one note"),
+    ("pass 3: opening D E F E D E", 31.2, 34.5, "D4 E4 F4 E4 D4 E4", None),
+    ("pass 3: F A E F D (bars 3-4)", 34.5, 36.4, "F4 A4 E4 F4 D4", "E and F slur into one note"),
+    ("pass 3: F G A (bars 4-5)", 36.4, 38.4, "F4 G4 A4", None),
+    ("pass 3: G E F, E to F split correctly (bar 6)", 38.6, 39.7, "G4 E4 F4", None),
+    ("pass 3: G F D E (bars 8)", 40.9, 42.2, "G4 F4 D4 E4", None),
+    ("pass 3: F E D E (bars 9-10)", 42.2, 45.0, "F4 E4 D4 E4", None),
+]
+
+
+def check_hoochie(check) -> None:
+    """Per-figure transcription checks on the 'Streets of Cairo' recording (see HOOCHIE_CASES)."""
+    import os
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "samples", "hoochie_violin.wav")
+    if not os.path.exists(path):
+        print("SKIP  hoochie transcription (samples/hoochie_violin.wav not found)")
+        return
+    data, sr = load_wav(path)
+    notes = collapse_repeats([n for n in transcribe(track(data, sr)) if n["dur"] >= 0.12])
+    for name, lo, hi, expect, known in HOOCHIE_CASES:
+        got = " ".join(midi_name(n["midi"]) for n in notes if lo <= n["t"] < hi)
+        want = " ".join(midi_name(parse_note(x)) for x in expect.split())
+        if known is None:
+            check(f"hoochie {name}", got == want, f"{got}" if got == want else f"got {got}, expected {want}")
+        elif got == want:
+            check(f"hoochie {name}: known issue ({known}) now fixed, remove the flag", False, got)
+        else:
+            print(f"XFAIL hoochie {name}: {known}; got {got}, expected {want}")
+
+
 def run_checks():
     a4 = midi_to_hz(69)
     c3 = midi_to_hz(48)
@@ -611,6 +661,7 @@ def run_checks():
 
     check_single_note_pack(check)
     check_played_badly_pack(check)
+    check_hoochie(check)
     return ok
 
 
