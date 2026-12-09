@@ -466,6 +466,26 @@ def run_checks():
               r.approach == "clean" and all(g == 0 for g in r.grades.values()),
               f"held={r.held_cents:.1f} {r.approach} sd={r.steadiness:.1f} {r.grades}")
         check("real D5: steady (SD < 6c)", r.steadiness < 6, f"sd={r.steadiness:.1f}")
+
+    # Real recording: G4 that starts ~60c flat and slides into pitch (Freesound 356183).
+    # The settled pitch is fine; the approach is what should be flagged. A short blip
+    # after the note (bow release) may come out as a second tiny segment, so only the
+    # first, longest note is asserted.
+    sample = os.path.join(os.path.dirname(os.path.abspath(__file__)), "samples", "violin-g4-bad-pitch.wav")
+    if os.path.exists(sample):
+        data, sr = load_wav(sample)
+        frames = track(data, sr)
+        notes = transcribe(frames)
+        check("real G4 bad pitch: first note is G4, > 2 s",
+              len(notes) >= 1 and notes[0]["midi"] == 67 and notes[0]["dur"] > 2.0,
+              f"{[(midi_name(n['midi']), round(n['dur'], 2)) for n in notes]}")
+        r = analyze_note(frames, midi_to_hz(67, 442.0))
+        check("real G4 bad pitch: starts far flat", r.start_cents is not None and r.start_cents < -40,
+              f"start={r.start_cents:.1f}")
+        check("real G4 bad pitch: flagged as scoop, approach graded bad",
+              r.approach == "scoop" and r.grades["approach"] == 2,
+              f"{r.approach} settle={r.settle_ms:.0f}ms {r.grades}")
+        check("real G4 bad pitch: settled pitch is good", r.grades["pitch"] == 0, f"held={r.held_cents:.1f}")
     return ok
 
 
