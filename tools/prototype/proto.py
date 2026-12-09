@@ -564,6 +564,108 @@ def check_hoochie(check) -> None:
             print(f"XFAIL hoochie {name}: {known}; got {got}, expected {want}")
 
 
+# Freesound packs 20226 (violin scales) and 20225 (played badly), MTG good-sounds, CC BY 3.0:
+# <id>__mtg__violin-<a|d|g>-<major|natural-minor>[-bad-pitch-staccato].wav, one octave up and back
+# down (15 notes), starting on A4, D4 or G3.
+SCALE_START = {"a": 69, "d": 62, "g": 55}
+SCALE_STEPS = {"major": [0, 2, 4, 5, 7, 9, 11, 12], "natural-minor": [0, 2, 3, 5, 7, 8, 10, 12]}
+# Eight files are mislabelled in the pack (found by reading the notes the detector heard and
+# checking them by ear): id -> the scale actually played.
+SCALE_ACTUAL = {"356195": ("d", "major"), "356236": ("d", "major"), "356346": ("a", "major"),
+                "356434": ("a", "major"), "356430": ("g", "major"), "356348": ("g", "natural-minor"),
+                "356437": ("g", "natural-minor"), "356338": ("d", "natural-minor")}
+SCALE_TRUNCATED = {"356388": 11}    # the recording ends after 11 of the 15 notes
+SCALE_PASS_RATE = 0.90              # measured 70 of 74
+
+
+def _scale_dir(env: str, name: str) -> str:
+    import os
+    return os.environ.get(env) or os.path.join(os.path.dirname(os.path.abspath(__file__)), "samples", name)
+
+
+def _scale_files(d: str, pattern: str) -> list[str]:
+    """Matching files, every third one unless $SCALES_ALL is set (a full run takes minutes)."""
+    import glob
+    import os
+    import re
+    files = [f for f in sorted(glob.glob(os.path.join(d, "*.wav"))) if re.search(pattern, f)]
+    return files if os.environ.get("SCALES_ALL") else files[::3]
+
+
+def _scale_notes(frames: list[Frame]) -> list[tuple[int, int, int]]:
+    """(start, end, midi) of each played note of at least 120 ms; adjacent same-pitch notes merged
+    (a repeated or bow-split note)."""
+    out: list[list[int]] = []
+    for s, e in segment(frames):
+        ms = [69 + 12 * math.log2(f.f0 / 440.0) for f in frames[s:e] if f.conf >= 0.80 and f.f0 > 0]
+        if frames[e - 1].t - frames[s].t < 0.12 or not ms:
+            continue
+        m = round(float(np.median(ms)))
+        if out and out[-1][2] == m:
+            out[-1][1] = e
+        else:
+            out.append([s, e, m])
+    return [tuple(x) for x in out]
+
+
+def check_scales_pack(check) -> None:
+    """Good scales: the expected 15 notes come out in order, and the notes are rarely graded bad.
+    Played badly (bad-pitch): most notes are out of tune. Graded at A=440. Trailing extra notes after
+    the last expected one are ignored: the follower is done by then, and they are release noise."""
+    import os
+    import re
+    d = _scale_dir("VIOLIN_SCALES_DIR", "violin-scales")
+    files = _scale_files(d, r"__mtg__violin-[adg]-(major|natural-minor)\.wav$")
+    if not files:
+        print(f"SKIP  scales (no files in {d})")
+    else:
+        passed, notes_n, bad = 0, 0, {"pitch": 0, "approach": 0, "steadiness": 0}
+        failed = []
+        for f in files:
+            m = re.search(r"/(\d+)__mtg__violin-([adg])-(major|natural-minor)\.wav$", f)
+            tag = m.group(1)
+            tonic, mode = SCALE_ACTUAL.get(tag, (m.group(2), m.group(3)))
+            up = [SCALE_START[tonic] + i for i in SCALE_STEPS[mode]]
+            expect = (up + up[-2::-1])[:SCALE_TRUNCATED.get(tag, 15)]
+            data, sr = load_wav(f)
+            frames = track(data, sr)
+            notes = _scale_notes(frames)
+            heard = [n[2] for n in notes]
+            if heard[:len(expect)] != expect:
+                failed.append(f"{tag}: {' '.join(midi_name(x) for x in heard)}")
+                continue
+            passed += 1
+            for (s, e, midi), want in zip(notes, expect):
+                r = analyze_note(frames[s:e], midi_to_hz(want))
+                notes_n += 1
+                for k in bad:
+                    bad[k] += r.grades.get(k, 0) == 2
+        check(f"scales: expected notes in order in >= {SCALE_PASS_RATE:.0%} of {len(files)} files",
+              passed / len(files) >= SCALE_PASS_RATE,
+              f"{passed} of {len(files)}" + "".join(f"\n        {x}" for x in failed[:6]))
+        if notes_n:
+            for k, limit in (("pitch", 0.05), ("approach", 0.03), ("steadiness", 0.02)):
+                check(f"scales: notes graded bad on {k} <= {limit:.0%}", bad[k] / notes_n <= limit,
+                      f"{bad[k]} of {notes_n} ({bad[k] / notes_n:.1%})")
+    d = _scale_dir("VIOLIN_SCALES_BADLY_DIR", "violin-scales-played-badly")
+    files = _scale_files(d, r"-bad-pitch-staccato\.wav$")
+    if not files:
+        print(f"SKIP  scales played badly (no files in {d})")
+        return
+    flagged = 0
+    for f in files:
+        data, sr = load_wav(f)
+        frames = track(data, sr)
+        cents_off = []
+        for s, e, _ in _scale_notes(frames):
+            ms = [69 + 12 * math.log2(fr.f0 / 440.0) for fr in frames[s:e] if fr.conf >= 0.80 and fr.f0 > 0]
+            m = float(np.median(ms))
+            cents_off.append(abs(m - round(m)) * 100)
+        flagged += bool(cents_off) and np.mean([c > 25 for c in cents_off]) > 0.20
+    check("scales played badly: bad-pitch has > 20% of notes over 25c off in >= 90% of files",
+          flagged / len(files) >= 0.90, f"{flagged} of {len(files)}")
+
+
 def run_checks():
     a4 = midi_to_hz(69)
     c3 = midi_to_hz(48)
@@ -718,6 +820,7 @@ def run_checks():
     check_single_note_pack(check)
     check_played_badly_pack(check)
     check_hoochie(check)
+    check_scales_pack(check)
     return ok
 
 
