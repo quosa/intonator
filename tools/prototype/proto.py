@@ -355,6 +355,69 @@ def _note(sig, target_hz):
     return analyze_note(track(sig), target_hz)
 
 
+SINGLE_NOTE_PACK_REF_A = 442.0     # the good-sounds recordings state "tuning reference 442"
+SINGLE_NOTE_PITCH_TOL = 35.0       # cents, loose: players are not perfect
+
+
+def single_note_pack_dir() -> str:
+    import os
+    return os.environ.get("VIOLIN_SINGLE_NOTES_DIR") or os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), "samples", "violin-single-notes")
+
+
+def check_single_note_pack(check) -> None:
+    """Data-driven check over Freesound pack 20224 (MTG, good-sounds), CC BY 3.0.
+
+    The pack is too big to commit (about 80 MB), so this only runs when the directory
+    exists (default samples/violin-single-notes, or $VIOLIN_SINGLE_NOTES_DIR).
+    The target note comes from the file name: <id>__mtg__violin-<note>[sharp]<octave>.wav,
+    e.g. violin-fsharp5.wav. The 'overall-quality-of-single-note-violin-*' files are
+    skipped: their names drop the 'sharp', so the name does not say which note was played.
+    """
+    import glob
+    import os
+    import re
+    d = single_note_pack_dir()
+    files = sorted(glob.glob(os.path.join(d, "*__mtg__violin-*.wav")))
+    pattern = re.compile(r"__mtg__violin-([a-g])(sharp)?(\d)\.wav$")
+    files = [f for f in files if pattern.search(f)]
+    if not files:
+        print(f"SKIP  single-note pack (no files in {d})")
+        return
+    failures, helds, skipped = [], [], []
+    for f in files:
+        m = pattern.search(f)
+        target = parse_note(m.group(1).upper() + ("#" if m.group(2) else "") + m.group(3))
+        target_hz = midi_to_hz(target, SINGLE_NOTE_PACK_REF_A)
+        name = os.path.basename(f)
+        if target_hz > F_MAX:        # above the tracker's range: expected to fail, not tested
+            skipped.append(name)
+            continue
+        data, sr = load_wav(f)
+        frames = track(data, sr)
+        segs = segment(frames)
+        if not segs:
+            failures.append(f"{name}: no note found")
+            continue
+        s, e = max(segs, key=lambda x: x[1] - x[0])     # the main tone; bow noise may add tiny extras
+        heard = [69 + 12 * math.log2(fr.f0 / SINGLE_NOTE_PACK_REF_A) for fr in frames[s:e]
+                 if fr.conf >= 0.80 and fr.f0 > 0]
+        if round(float(np.median(heard))) != target:
+            failures.append(f"{name}: heard {midi_name(round(float(np.median(heard))))}, expected {midi_name(target)}")
+            continue
+        r = analyze_note(frames[s:e], target_hz)
+        helds.append(r.held_cents)
+        if r.held_cents is None or abs(r.held_cents) > SINGLE_NOTE_PITCH_TOL:
+            failures.append(f"{name}: held {r.held_cents} cents from A={SINGLE_NOTE_PACK_REF_A:.0f} {midi_name(target)}")
+    check(f"single-note pack: {len(files) - len(skipped)} files, name matches and within "
+          f"{SINGLE_NOTE_PITCH_TOL:.0f}c", not failures,
+          f"{len(failures)} failures; skipped {len(skipped)} above {F_MAX:.0f} Hz" +
+          "".join(f"\n        {x}" for x in failures))
+    if helds:
+        med = float(np.median(np.abs(helds)))
+        check("single-note pack: median |held| < 10c", med < 10, f"median={med:.1f}c")
+
+
 def run_checks():
     a4 = midi_to_hz(69)
     c3 = midi_to_hz(48)
@@ -486,6 +549,8 @@ def run_checks():
               r.approach == "scoop" and r.grades["approach"] == 2,
               f"{r.approach} settle={r.settle_ms:.0f}ms {r.grades}")
         check("real G4 bad pitch: settled pitch is good", r.grades["pitch"] == 0, f"held={r.held_cents:.1f}")
+
+    check_single_note_pack(check)
     return ok
 
 
