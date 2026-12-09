@@ -97,6 +97,15 @@ A note's colour is the worst of final pitch, approach and steadiness. The review
 ### Wait mode (pitch only)
 The cursor waits on the next expected note. A detected stable pitch within ±50¢ of the target (nearer this note than its neighbours) for ≥100 ms → grade the whole note from its onset, including the approach, then advance. A stable pitch more than 50¢ away = wrong note: mark it and keep waiting. No timing feedback in this mode.
 
+### Plow-through mode (pitch only, the app's default for beginners)
+Added after a first session with a viola beginner who could not find the target note and got stuck: wait mode only makes someone who cannot find the note stop. Here **any note moves the cursor on**, and the notes are marked afterwards. Re-running the piece is the way to try again; there is no timeout or skip button. Wait mode stays in the code (`WaitModeFollower`; launch the app with `-waitMode`, or set the `followMode` default to `wait`).
+
+- A pitch held ≥ 200 ms (`acceptMs`) within ±50¢ of the expected note is graded as in wait mode.
+- A different pitch: the expected note is marked **wrong** ("!" with two arrows for too high or too low) and the cursor moves on.
+- A pitch that fits one of the next two notes better: the notes in between are **skipped** (grey), and the matched note is graded.
+- Ignored as noise: sounds shorter than `acceptMs` or not steady (bow scratch at the attack, the pitch sweep before an open string speaks); a quieter octave, twelfth or double octave of the previous note starting within 800 ms of it (the tracker's ghost of a decaying low string); a repeat of the previous pitch within 600 ms when the score does not ask for it (a bow change in a long note).
+- Two strings sounding together (a double stop) is meant to be marked "2" as an unwanted noise. The mark exists; detection is still to do.
+
 ### Play-through mode (pitch + timing)
 Optional count-in and metronome.
 
@@ -115,6 +124,7 @@ Play a reference note, then a version detuned by ±0/10/25/50¢: "higher, lower,
 - Noteheads coloured by grade: teal = good, amber = a bit off, coral = a lot off.
 - **Vertical marks above the staff = pitch**: ▲ sharp, ▼ flat, doubled when a lot off.
 - **Horizontal marks below the staff = timing**: → late, ← early.
+- **"!" above a note** = it was answered with another note (plow-through mode); the arrows say too high or too low. **"2"** = two strings sounded together.
 - **Scoop hook**: a small curve into the notehead (like jazz scoop notation) from the side the pitch came from, coloured by settle time.
 - **Review strip** after a take: written length vs played length per note (piano-roll style).
 - Per-bar summary for younger players ("bar 5 rushed", "bar 3 high 2nd finger").

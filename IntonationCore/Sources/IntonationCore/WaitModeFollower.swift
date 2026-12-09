@@ -4,17 +4,8 @@ import Foundation
 ///
 /// The cursor advances as soon as the expected note is held steadily; the note is graded
 /// when it ends, so the grade covers its whole length, including how it was approached.
-public final class WaitModeFollower {
-    public enum Event: Equatable, Sendable {
-        /// The cursor moved; `to` is the index of the next expected note (== notes.count when done).
-        case advanced(to: Int)
-        /// A note finished and was graded.
-        case graded(noteIndex: Int, result: NoteResult)
-        /// A steady note was played that is not the expected one; the cursor stays.
-        case wrongNote(noteIndex: Int, playedMidi: Double)
-        /// The last note has been graded.
-        case finished
-    }
+public final class WaitModeFollower: ScoreFollower {
+    public typealias Event = FollowerEvent
 
     public struct Parameters: Equatable, Sendable {
         /// A pitch within this many cents of the target counts as the expected note.

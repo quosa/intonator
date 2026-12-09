@@ -1,8 +1,17 @@
 import AVFoundation
 import IntonationCore
 
-/// Microphone → pitch tracker → wait-mode follower. Analysis runs on a background queue;
+/// Microphone → pitch tracker → score follower (plow-through by default, wait mode kept). Analysis runs on a background queue;
 /// callbacks arrive on the main actor.
+/// How the app follows the player through a piece.
+enum FollowMode: String {
+    /// Any note moves on to the next one; wrong and skipped notes are marked. For beginners.
+    case plowThrough
+    /// The strict mode: waits for the expected note. Kept; switch with the `-waitMode` launch
+    /// argument or by setting the `followMode` default to `wait`.
+    case wait
+}
+
 final class AudioListener {
     struct Live: Equatable {
         /// Fractional MIDI note being played right now, if the pitch is clear.
@@ -10,14 +19,14 @@ final class AudioListener {
         var level: Double
     }
 
-    var onEvents: (@MainActor ([WaitModeFollower.Event]) -> Void)?
+    var onEvents: (@MainActor ([FollowerEvent]) -> Void)?
     var onLive: (@MainActor (Live) -> Void)?
 
     private let engine = AVAudioEngine()
     private let queue = DispatchQueue(label: "intonator.analysis", qos: .userInitiated)
     // Only touched on `queue`.
     private var tracker: PitchTracker?
-    private var follower: WaitModeFollower?
+    private var follower: (any ScoreFollower)?
     private var tuning = Tuning()
     private var minConfidence = 0.8
 
@@ -29,7 +38,8 @@ final class AudioListener {
         }
     }
 
-    func start(notes: [ExpectedNote], tuning: Tuning, thresholds: GradingThresholds = GradingThresholds()) throws {
+    func start(notes: [ExpectedNote], tuning: Tuning, mode: FollowMode = .plowThrough,
+               thresholds: GradingThresholds = GradingThresholds()) throws {
         let session = AVAudioSession.sharedInstance()
         // .measurement turns off automatic gain control and noise suppression.
         try session.setCategory(.playAndRecord, mode: .measurement, options: [.defaultToSpeaker, .allowBluetoothA2DP])
@@ -41,8 +51,14 @@ final class AudioListener {
         var config = PitchTracker.Configuration(sampleRate: sampleRate)
         config.hopSize = max(64, Int((sampleRate * 256 / 48_000).rounded()))     // ~5.3 ms
         let tracker = PitchTracker(configuration: config)
-        let follower = WaitModeFollower(notes: notes, tuning: tuning, thresholds: thresholds,
-                                        hopSeconds: Double(config.hopSize) / sampleRate)
+        let hop = Double(config.hopSize) / sampleRate
+        let follower: any ScoreFollower
+        switch mode {
+        case .plowThrough:
+            follower = PlowThroughFollower(notes: notes, tuning: tuning, thresholds: thresholds, hopSeconds: hop)
+        case .wait:
+            follower = WaitModeFollower(notes: notes, tuning: tuning, thresholds: thresholds, hopSeconds: hop)
+        }
         queue.sync {
             self.tracker = tracker
             self.follower = follower
@@ -85,7 +101,7 @@ final class AudioListener {
         if !events.isEmpty { deliver(events) }
     }
 
-    private func deliver(_ events: [WaitModeFollower.Event]) {
+    private func deliver(_ events: [FollowerEvent]) {
         let onEvents = self.onEvents
         Task { @MainActor in onEvents?(events) }
     }

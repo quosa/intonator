@@ -132,6 +132,20 @@ struct ScoreWebView: UIViewRepresentable {
             g.parent.appendChild(el('polygon', { points: pts, fill: color }));
           }
         }
+        // "!" = answered with another note (the arrows say too high or low), "2" = two strings sounded.
+        function badges(g, m) {
+          const y = g.top - g.w * 0.5 - m.pitchLevel * g.w * 0.9 - g.w * 0.3;
+          const add = (text, x, color) => {
+            const t = el('text', {
+              x: x, y: y, 'font-size': g.w * 2, 'font-weight': 'bold', 'text-anchor': 'middle',
+              fill: color, 'font-family': '-apple-system, Helvetica, sans-serif'
+            });
+            t.textContent = text;
+            g.parent.appendChild(t);
+          };
+          if (m.wrong) add('!', g.cx, COLORS[2]);
+          if (m.noise) add('2', g.cx + (m.wrong ? g.w * 1.4 : 0), COLORS[1]);
+        }
         function hook(g, m) {
           const dir = m.scoopFrom > 0 ? -1 : 1;
           const x0 = g.hb.x - g.w * 1.4, y0 = g.cy + dir * g.w * 1.2, x1 = g.hb.x - g.w * 0.15;
@@ -164,6 +178,7 @@ struct ScoreWebView: UIViewRepresentable {
             document.getElementById(id).classList.add(m.grade < 0 ? 'gx' : 'g' + m.grade);
             if (m.pitchLevel > 0) arrows(g, m);
             if (m.scoopFrom !== 0) hook(g, m);
+            if (m.wrong || m.noise) badges(g, m);
           }
           for (const [id, text] of Object.entries(names)) {
             if (geo[id]) label(geo[id], text);

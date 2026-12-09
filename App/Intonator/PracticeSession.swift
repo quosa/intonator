@@ -13,6 +13,10 @@ struct NoteMark: Codable, Equatable {
     /// 0 no hook, -1 slid up from below, +1 slid down from above.
     var scoopFrom: Int
     var scoopGrade: Int
+    /// A "!" above the note: it was answered with another note (the arrows say too high or low).
+    var wrong: Bool = false
+    /// A "2" above the note: two strings sounded together, an unwanted noise.
+    var noise: Bool = false
 
     init(_ r: NoteResult) {
         guard let held = r.heldCents else {
@@ -32,12 +36,15 @@ struct NoteMark: Codable, Equatable {
                   scoopGrade: r.approachGrade.rawValue)
     }
 
-    init(grade: Int, pitchDir: Int, pitchLevel: Int, scoopFrom: Int, scoopGrade: Int) {
+    init(grade: Int, pitchDir: Int, pitchLevel: Int, scoopFrom: Int, scoopGrade: Int,
+         wrong: Bool = false, noise: Bool = false) {
         self.grade = grade
         self.pitchDir = pitchDir
         self.pitchLevel = pitchLevel
         self.scoopFrom = scoopFrom
         self.scoopGrade = scoopGrade
+        self.wrong = wrong
+        self.noise = noise
     }
 }
 
@@ -77,6 +84,7 @@ final class PracticeSession: ObservableObject {
     @Published var errorMessage: String?
 
     private let isDemo: Bool
+    private let followMode: FollowMode
     private let engine = ScoreEngine()
     private let listener = AudioListener()
     private var results: [Int: NoteResult] = [:]
@@ -92,6 +100,8 @@ final class PracticeSession: ObservableObject {
         // Launch arguments used by CI screenshots: -demo [-viola] [-names]
         let args = ProcessInfo.processInfo.arguments
         isDemo = args.contains("-demo")
+        followMode = args.contains("-waitMode") || defaults.string(forKey: "followMode") == FollowMode.wait.rawValue
+            ? .wait : .plowThrough
         if args.contains("-viola") { instrument = .viola }
         if args.contains("-names") { nameDisplay = .finnish }
 
@@ -158,10 +168,13 @@ final class PracticeSession: ObservableObject {
             NoteMark(grade: 1, pitchDir: -1, pitchLevel: 1, scoopFrom: 0, scoopGrade: 0),
             NoteMark(grade: 2, pitchDir: 0, pitchLevel: 0, scoopFrom: -1, scoopGrade: 2),
             NoteMark(grade: 1, pitchDir: 0, pitchLevel: 0, scoopFrom: 1, scoopGrade: 1),
+            NoteMark(grade: 2, pitchDir: 1, pitchLevel: 2, scoopFrom: 0, scoopGrade: 0, wrong: true),
+            NoteMark(grade: -1, pitchDir: 0, pitchLevel: 0, scoopFrom: 0, scoopGrade: 0),
+            NoteMark(grade: 1, pitchDir: 0, pitchLevel: 0, scoopFrom: 0, scoopGrade: 0, noise: true),
         ]
         for (i, mark) in demo.enumerated() where i < notes.count { marks[notes[i].id] = mark }
         currentIndex = min(demo.count, notes.count)
-        feedback = "Demo: in tune, in tune, sharp, a bit flat, slid in from below, slid in from above"
+        feedback = "Demo: in tune, in tune, sharp, a bit flat, slid in from below, slid in from above, wrong (too high), skipped, two strings"
     }
 
     // MARK: Listening
@@ -179,7 +192,7 @@ final class PracticeSession: ObservableObject {
         if currentIndex >= score.notes.count { resetResults() }
         do {
             // Resume from the current note.
-            try listener.start(notes: Array(score.notes[currentIndex...]), tuning: tuning)
+            try listener.start(notes: Array(score.notes[currentIndex...]), tuning: tuning, mode: followMode)
             listenOffset = currentIndex
             isListening = true
             feedback = nil
@@ -211,7 +224,7 @@ final class PracticeSession: ObservableObject {
         summary = nil
     }
 
-    private func handle(_ events: [WaitModeFollower.Event]) {
+    private func handle(_ events: [FollowerEvent]) {
         for event in events {
             switch event {
             case .advanced(let to):
@@ -227,6 +240,20 @@ final class PracticeSession: ObservableObject {
                 guard index < notes.count else { continue }
                 let played = SpelledPitch.spelling(midi: Int(playedMidi.rounded()), in: score?.key ?? KeySignature(fifths: 0))
                 feedback = "That was \(name(of: played)). Looking for \(name(of: notes[index].pitch))."
+            case .wrongPitch(let i, let playedMidi):
+                // Plow-through: the cursor moves on, the note is marked "!" with arrows for too high / low.
+                let index = listenOffset + i
+                guard index < notes.count else { continue }
+                let played = SpelledPitch.spelling(midi: Int(playedMidi.rounded()), in: score?.key ?? KeySignature(fifths: 0))
+                let high = playedMidi > Double(notes[index].midi)
+                marks[notes[index].id] = NoteMark(grade: 2, pitchDir: high ? 1 : -1, pitchLevel: 2,
+                                                  scoopFrom: 0, scoopGrade: 0, wrong: true)
+                feedback = "Played \(name(of: played)), wanted \(name(of: notes[index].pitch)): too \(high ? "high" : "low")."
+            case .skipped(let i):
+                let index = listenOffset + i
+                guard index < notes.count else { continue }
+                marks[notes[index].id] = NoteMark(grade: -1, pitchDir: 0, pitchLevel: 0, scoopFrom: 0, scoopGrade: 0)
+                feedback = "Skipped \(name(of: notes[index].pitch))."
             case .finished:
                 stop()
                 summary = makeSummary()
