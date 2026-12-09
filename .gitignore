@@ -74,4 +74,5 @@ App/screenshots/
 # (built by package_samples.sh). Only the attribution file is versioned.
 tools/prototype/samples/*
 !tools/prototype/samples/ATTRIBUTION.md
+!tools/prototype/samples/README.md
 tools/prototype/dist/
