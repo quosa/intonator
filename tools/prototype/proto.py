@@ -167,6 +167,10 @@ class Thresholds:
     pitch_bad: float = 25.0
     steady_good: float = 6.0
     steady_bad: float = 12.0
+    # Frames this far from the note's pitch are tracker glitches (the YIN estimate jumping to a
+    # subharmonic near a bow release, 17 ms or so), not playing, and are ignored for steadiness.
+    # Without this, one such frame turned a perfect note into "SD 100+ cents" (10% of scale notes).
+    steady_outlier: float = 200.0
 
 
 @dataclass
@@ -215,6 +219,12 @@ def _fit_slope(t: np.ndarray, c: np.ndarray) -> float:
     return float(np.sum((t - tm) * (c - cm)) / den) if den > 0 else 0.0
 
 
+def _steadiness(c: np.ndarray, th: "Thresholds") -> float:
+    """SD (cents) of a settled pitch track, ignoring tracker glitches far from the note's pitch."""
+    keep = c[np.abs(c - np.median(c)) <= th.steady_outlier]
+    return float(np.std(keep if len(keep) >= 3 else c))
+
+
 def _grade(value: float, good: float, bad: float) -> int:
     v = abs(value)
     return 0 if v <= good else (1 if v <= bad else 2)
@@ -245,7 +255,7 @@ def analyze_note(frames: list[Frame], target_hz: float, th: Thresholds = Thresho
     if plateau_ms < max(100.0, 0.4 * total_ms):
         held = float(np.median(c))
         r = NoteResult(held_cents=held, start_cents=start_cents, approach="unsteady",
-                       steadiness=float(np.std(c)))
+                       steadiness=_steadiness(c, th))
     else:
         held = float(np.median(c[i0:i1]))
         # refine plateau ends to the +-tol band around the held pitch
@@ -273,7 +283,7 @@ def analyze_note(frames: list[Frame], target_hz: float, th: Thresholds = Thresho
             drift = float(np.median(tail) - held)
         r = NoteResult(held_cents=held, start_cents=start_cents, settle_ms=float(settle_ms),
                        approach=approach, wrong_plateau_cents=wrong, drift_cents=drift,
-                       steadiness=float(np.std(c[i0:])))
+                       steadiness=_steadiness(c[i0:], th))
     r.grades = {
         "pitch": _grade(r.held_cents, th.pitch_good, th.pitch_bad),
         "approach": 0 if r.approach in ("clean", "unsteady") else _grade(r.settle_ms, th.clean_ms, th.audible_ms),
@@ -554,6 +564,16 @@ def run_checks():
     for off in (0, 7, -12, 30):
         r = _note(synth_bowed(track_const(off, 500), a4), a4)
         check(f"steady {off:+}c held", abs(r.held_cents - off) < 2, f"held={r.held_cents:.2f} {r.approach}")
+
+    # tracker glitches (a few frames at a subharmonic, as seen near bow releases) must not make a steady note unsteady
+    glitchy = track(synth_bowed(track_const(0, 600), a4))
+    for i in (len(glitchy) - 40, len(glitchy) - 39, len(glitchy) - 20, len(glitchy) - 19, len(glitchy) - 18):
+        glitchy[i] = Frame(glitchy[i].t, glitchy[i].f0 / 3.0, glitchy[i].conf, glitchy[i].rms)
+    r = analyze_note(glitchy, a4)
+    check("steady note with subharmonic glitch frames stays steady", r.steadiness < 3 and r.grades["steadiness"] == 0,
+          f"sd={r.steadiness:.1f} {r.grades}")
+    check("real wobble is still unsteady", analyze_note(track(synth_bowed(
+        np.array([20 * math.sin(2 * math.pi * 6 * i / SR) for i in range(int(0.6 * SR))]), a4)), a4).grades["steadiness"] == 2)
 
     r = _note(synth_bowed(track_const(5, 500), c3), c3)
     check("viola C3 steady +5c", abs(r.held_cents - 5) < 2, f"held={r.held_cents:.2f}")
