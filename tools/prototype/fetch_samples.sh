@@ -84,7 +84,7 @@ for s in "${sets[@]}"; do
   url="$(asset_url "$name")"
   [ -n "$url" ] || { echo "  $s: release $tag has no $name" >&2; exit 4; }
   echo "  $s: downloading $name"
-  curl -fSL --retry 3 -o "$tmp/$name" "$url" || { echo "  $s: download failed" >&2; exit 4; }
+  curl -fSL $([ -t 2 ] || echo -s) --retry 3 -o "$tmp/$name" "$url" || { echo "  $s: download failed" >&2; exit 4; }
   sum_url="$(asset_url "$name.sha256")"
   if [ -n "$sum_url" ]; then
     curl -fsSL -o "$tmp/$name.sha256" "$sum_url" || { echo "  $s: checksum download failed" >&2; exit 4; }
