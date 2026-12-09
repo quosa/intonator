@@ -31,13 +31,17 @@ CI fetches the `core` set only (`.github/workflows/core.yml`, job `prototype`).
 ### Known issues in the hoochie cases
 
 Cases flagged `known_issue` print `XFAIL` instead of failing, and **fail once they start passing**, so the
-flag gets removed when a fix lands. Today there are two causes:
+flag gets removed when a fix lands. One is left:
 
-- **E and F slur into one note** (4 cases). A slow glide up a semitone, often with vibrato, merges the two
-  notes. It happens in some places (8.1 s, 19 s, 24 s, 35 s) but not others (39 s), so it depends on the
-  glide. Reported as one note near the average pitch, so the grade for it is wrong too.
-- **Octave error after a jump up** (1 case, 16.0-16.5 s). The tracker reports D4 and E4 for notes that
-  are really D5 and E5 (a spectrum check shows no energy at E4).
+- **Octave error after a jump up** (16.0-16.5 s). The tracker reports D4 and E4 for notes that are
+  really D5 and E5 (a spectrum check shows no energy at E4).
+
+Fixed: **E and F slurring into one note** (four cases). The player's F is 25-40 cents flat, so the step
+from E is only about 55-75 cents, under the segmenter's 70 cent change threshold, and the segmenter's
+reference pitch followed the step. `step_cents` (prototype `SegParams`, Swift `SegmenterParameters`,
+default 55) now splits on a quick, steady step of that size; slow glides (scoops) are not affected.
+Side effect measured on the sample packs: 1 of 71 single notes gains a 0.14 s tail segment, and 5 of
+71 bad-pitch / tremolo files split once. If it proves too finicky on real beginners, raise it or set it to 0.
 
 The score itself (songscription.ai, picture only) was read by hand; bars 20-23 (26-31 s) are left out of
 the cases because the performance there does not line up with it, and the closing cadence after 46 s is not in the score.

@@ -8,6 +8,13 @@ public struct SegmenterParameters: Equatable, Sendable {
     public var changeCents: Double = 70
     public var changeMs: Double = 40
     public var minNoteMs: Double = 60
+    /// A plateau this far from the plateau one window earlier starts a new note even when it is
+    /// still within `changeCents` of the note's reference. Steps are fast and scoops are slow, so
+    /// this catches a slurred step to a flat or sharp note (E to a flat F is about 55 to 75 cents,
+    /// not 100). 0 disables it.
+    public var stepCents: Double = 55
+    /// The new plateau must be this steady (max - min) to count as a step.
+    public var stepStableCents: Double = 25
 
     public init() {}
 }
@@ -15,8 +22,8 @@ public struct SegmenterParameters: Equatable, Sendable {
 /// Splits a stream of pitch frames into played notes.
 ///
 /// A note ends at a run of non-clear frames (bow change, silence, rest) or when the pitch
-/// jumps to a new steady value (a slurred note change). Small glides inside a note
-/// (scoops, late corrections under `changeCents`) stay in one note.
+/// jumps to a new steady value (a slurred note change), or makes a quick step of `stepCents`
+/// or more. Small or slow glides inside a note (scoops, late corrections) stay in one note.
 public final class NoteSegmenter {
     public let parameters: SegmenterParameters
     /// Every frame appended so far; segment ranges index into this array.
@@ -79,6 +86,16 @@ public final class NoteSegmenter {
                 close(end: newStart, into: &closed)
                 begin(at: newStart, history: Array(recent))
                 return closed
+            }
+            if parameters.stepCents > 0 && history.count >= 3 * changeFrames {
+                let prior = history[(history.count - 3 * changeFrames)..<(history.count - 2 * changeFrames)].map { $0.midi }
+                let jump = abs(NoteAnalyzer.median(midis) - NoteAnalyzer.median(prior)) * 100
+                if jump > parameters.stepCents && spread < parameters.stepStableCents {
+                    let newStart = recent.first!.index
+                    close(end: newStart, into: &closed)
+                    begin(at: newStart, history: Array(recent))
+                    return closed
+                }
             }
             if history.count % minNoteFrames == 0 {
                 reference = recentMedian(minNoteFrames)

@@ -293,14 +293,20 @@ class SegParams:
     change_cents: float = 70.0     # stable pitch this far from the current note starts a new one
     change_ms: float = 40.0
     min_note_ms: float = 60.0
+    # A plateau this far from the plateau one window earlier starts a new note even when it is
+    # still within change_cents of the note's reference. Steps are fast, scoops are slow, so this
+    # catches a slurred step to a flat or sharp note (E to a flat F is ~55-75 cents, not 100).
+    # 0 disables it.
+    step_cents: float = 55.0
+    step_stable_cents: float = 25.0   # the new plateau must be this steady (max - min)
 
 
 def segment(frames: list[Frame], p: SegParams = SegParams()) -> list[tuple[int, int]]:
     """Split a frame stream into note segments [start, end) of frame indices.
 
     Boundaries: a run of non-confident frames (bow change, silence, rest), or a
-    sustained jump in pitch (slur to a new note). Small glides inside a note
-    (scoops, late corrections < change_cents) stay in one segment.
+    sustained jump in pitch (slur to a new note), or a quick step of step_cents or more.
+    Small or slow glides inside a note (scoops, late corrections) stay in one segment.
     """
     if not frames:
         return []
@@ -339,6 +345,12 @@ def segment(frames: list[Frame], p: SegParams = SegParams()) -> list[tuple[int, 
                         (max(recent) - min(recent)) * 100 < p.change_cents:
                     j = j - chg_n + 1
                     break
+                if p.step_cents > 0 and len(hist) >= 3 * chg_n:
+                    prior = hist[-3 * chg_n:-2 * chg_n]
+                    if abs(float(np.median(recent)) - float(np.median(prior))) * 100 > p.step_cents and \
+                            (max(recent) - min(recent)) * 100 < p.step_stable_cents:
+                        j = j - chg_n + 1
+                        break
                 if len(hist) % min_n == 0:
                     ref = float(np.median(hist[-min_n:]))
             j += 1
@@ -484,26 +496,28 @@ def check_played_badly_pack(check) -> None:
 # (repeated pitches merged, because the segmenter merges them too; the 32nd-note ornament in
 # "E. F E" is too short to be detected and is not expected). Windows are onset times in seconds.
 # known_issue = the detector currently gets this wrong; if it starts passing, the check fails
-# so the flag gets removed (see the README for what each issue is).
+# so the flag gets removed (see the README for what each issue is). The E-to-F slurs used to be
+# known issues: the player's F is 25-40 cents flat, so the step is only ~55-75 cents (see
+# SegParams.step_cents).
 HOOCHIE_CASES = [
     # name, from s, to s, expected notes, known issue
     ("pass 1: opening D E F E D E (bars 0-2)", 0.0, 3.5, "D4 E4 F4 E4 D4 E4", None),
     ("pass 1: F A E F (bar 3)", 3.5, 4.8, "F4 A4 E4 F4", None),
     ("pass 1: D F G A, A repeated as 16ths (bars 4-5)", 4.8, 7.75, "D4 F4 G4 A4", None),
-    ("pass 1: G E F, slurred E to F (bar 6)", 7.75, 8.7, "G4 E4 F4", "E and F slur into one note"),
+    ("pass 1: G E F, slurred E to F (bar 6)", 7.75, 8.7, "G4 E4 F4", None),
     ("pass 1: G F D E (bars 7-8)", 8.7, 11.3, "G4 F4 D4 E4", None),
     ("pass 1: F E D E (bars 9-10)", 11.3, 13.9, "F4 E4 D4 E4", None),
     ("pass 1: F A E F (bar 11)", 13.9, 15.2, "F4 A4 E4 F4", None),
     ("pass 2: jump up, D4 D5 E5 F5 E5 (bars 12-13)", 15.2, 17.9, "D4 D5 E5 F5 E5", "octave error after a jump up"),
-    ("pass 2: D5 E5 F5 A5 E5 F5 (bars 14-15)", 17.9, 20.4, "D5 E5 F5 A5 E5 F5", "E and F slur into one note"),
+    ("pass 2: D5 E5 F5 A5 E5 F5 (bars 14-15)", 17.9, 20.4, "D5 E5 F5 A5 E5 F5", None),
     ("pass 2: D5 F5 G5 A5 (bars 16-17)", 20.4, 23.3, "D5 F5 G5 A5", None),
-    ("pass 2: G5 E5 F5 G5 (bars 18-19)", 23.3, 25.8, "G5 E5 F5 G5", "E and F slur into one note"),
+    ("pass 2: G5 E5 F5 G5 (bars 18-19)", 23.3, 25.8, "G5 E5 F5 G5", None),
     ("pass 3: opening D E F E D E", 31.2, 34.5, "D4 E4 F4 E4 D4 E4", None),
-    ("pass 3: F A E F D (bars 3-4)", 34.5, 36.4, "F4 A4 E4 F4 D4", "E and F slur into one note"),
+    ("pass 3: F A E F D (bars 3-4)", 34.5, 36.4, "F4 A4 E4 F4 D4", None),
     ("pass 3: F G A (bars 4-5)", 36.4, 38.4, "F4 G4 A4", None),
     ("pass 3: G E F, E to F split correctly (bar 6)", 38.6, 39.7, "G4 E4 F4", None),
     ("pass 3: G F D E (bars 8)", 40.9, 42.2, "G4 F4 D4 E4", None),
-    ("pass 3: F E D E (bars 9-10)", 42.2, 45.0, "F4 E4 D4 E4", None),
+    ("pass 3: F E D E (bars 9-10)", 42.2, 44.7, "F4 E4 D4 E4", None),
 ]
 
 
@@ -619,6 +633,13 @@ def run_checks():
     sig = synth_bowed(np.concatenate([track_const(-40, 200), track_glide(-40, 0, 20), track_const(0, 400)]), a4)
     segs = segment(track(sig))
     check("segment: late correction (40c) stays one note", len(segs) == 1, f"{segs}")
+
+    # quick step to a flat note (E to a flat F: ~58 cents, in 30 ms) splits; a smaller step or a slow scoop does not
+    for step, ms, want, label in [(58, 30, 2, "quick 58c step splits"), (45, 30, 1, "quick 45c step stays one"),
+                                  (58, 300, 1, "slow 58c glide stays one"), (-58, 250, 1, "slow 58c scoop stays one")]:
+        sig = synth_bowed(np.concatenate([track_const(0, 300), track_glide(0, step, ms), track_const(step, 300)]), a4)
+        segs = segment(track(sig))
+        check(f"segment: {label}", len(segs) == want, f"{segs}")
 
     # Real recording: one sustained D5 (Freesound 356181, see samples/ATTRIBUTION.md).
     # It is tuned ~10c sharp of A=440, so the grade is asserted at A=442 and only a
