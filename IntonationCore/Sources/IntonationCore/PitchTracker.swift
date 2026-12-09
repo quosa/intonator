@@ -35,13 +35,13 @@ public final class PitchTracker {
         public var frameSize: Int = 2048
         public var hopSize: Int = 256
         public var minFrequency: Double = 120
-        public var maxFrequency: Double = 1500
+        public var maxFrequency: Double = 1800
         public var yinThreshold: Double = 0.15
         /// Frames quieter than this RMS are reported as silent.
         public var silenceRMS: Double = 1e-3
 
         public init(sampleRate: Double = 48_000, frameSize: Int = 2048, hopSize: Int = 256,
-                    minFrequency: Double = 120, maxFrequency: Double = 1500,
+                    minFrequency: Double = 120, maxFrequency: Double = 1800,
                     yinThreshold: Double = 0.15, silenceRMS: Double = 1e-3) {
             self.sampleRate = sampleRate
             self.frameSize = frameSize

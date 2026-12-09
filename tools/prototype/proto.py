@@ -22,7 +22,7 @@ SR = 48_000
 HOP = 256
 FRAME = 2048
 F_MIN = 120.0
-F_MAX = 1500.0
+F_MAX = 1800.0   # up to A6; G6 (1568 Hz) is in real beginner repertoire
 YIN_THRESHOLD = 0.15
 
 
@@ -303,19 +303,21 @@ class SegParams:
     change_cents: float = 70.0     # stable pitch this far from the current note starts a new one
     change_ms: float = 40.0
     min_note_ms: float = 60.0
-    # A plateau this far from the plateau one window earlier starts a new note even when it is
-    # still within change_cents of the note's reference. Steps are fast, scoops are slow, so this
-    # catches a slurred step to a flat or sharp note (E to a flat F is ~55-75 cents, not 100).
-    # 0 disables it.
+    # Two steady plateaus (plateau_ms long, within plateau_cents) more than step_cents apart, joined by
+    # a transition of at most transition_ms, are two notes, even when the pitch moved less than
+    # change_cents (a flat F after E is only ~55-75 cents away) or the move was a quick portamento
+    # (G4 to F#4 in ~140 ms). A scoop has no steady first plateau, so it stays one note. 0 disables it.
     step_cents: float = 55.0
-    step_stable_cents: float = 25.0   # the new plateau must be this steady (max - min)
+    plateau_ms: float = 70.0
+    plateau_cents: float = 12.0
+    transition_ms: float = 230.0
 
 
 def segment(frames: list[Frame], p: SegParams = SegParams()) -> list[tuple[int, int]]:
     """Split a frame stream into note segments [start, end) of frame indices.
 
     Boundaries: a run of non-confident frames (bow change, silence, rest), or a
-    sustained jump in pitch (slur to a new note), or a quick step of step_cents or more.
+    sustained jump in pitch (slur to a new note), or two steady plateaus step_cents or more apart (see SegParams).
     Small or slow glides inside a note (scoops, late corrections) stay in one segment.
     """
     if not frames:
@@ -324,6 +326,8 @@ def segment(frames: list[Frame], p: SegParams = SegParams()) -> list[tuple[int, 
     gap_n = max(1, round(p.gap_ms / hop_ms))
     chg_n = max(1, round(p.change_ms / hop_ms))
     min_n = max(1, round(p.min_note_ms / hop_ms))
+    plat_n = max(2, round(p.plateau_ms / hop_ms))
+    trans_n = max(1, round(p.transition_ms / hop_ms))
     good = [f.conf >= p.confidence and f.f0 > 0 for f in frames]
     segs = []
     i, n = 0, len(frames)
@@ -336,6 +340,7 @@ def segment(frames: list[Frame], p: SegParams = SegParams()) -> list[tuple[int, 
         bad_run = 0
         ref = None             # reference pitch (midi float) of current note, once established
         hist = []
+        last_plat, last_plat_end, in_plat = None, 0, False   # previous steady plateau (median, end index)
         j = i
         while j < n:
             if not good[j]:
@@ -355,12 +360,18 @@ def segment(frames: list[Frame], p: SegParams = SegParams()) -> list[tuple[int, 
                         (max(recent) - min(recent)) * 100 < p.change_cents:
                     j = j - chg_n + 1
                     break
-                if p.step_cents > 0 and len(hist) >= 3 * chg_n:
-                    prior = hist[-3 * chg_n:-2 * chg_n]
-                    if abs(float(np.median(recent)) - float(np.median(prior))) * 100 > p.step_cents and \
-                            (max(recent) - min(recent)) * 100 < p.step_stable_cents:
-                        j = j - chg_n + 1
-                        break
+                if p.step_cents > 0 and len(hist) >= plat_n:
+                    win = hist[-plat_n:]
+                    if (max(win) - min(win)) * 100 < p.plateau_cents:      # steady for plateau_ms
+                        med = float(np.median(win))
+                        if not in_plat and last_plat is not None and \
+                                len(hist) - last_plat_end <= trans_n + plat_n and \
+                                abs(med - last_plat) * 100 > p.step_cents:
+                            j = j - plat_n + 1
+                            break
+                        in_plat, last_plat, last_plat_end = True, med, len(hist)
+                    else:
+                        in_plat = False
                 if len(hist) % min_n == 0:
                     ref = float(np.median(hist[-min_n:]))
             j += 1
@@ -654,8 +665,10 @@ def run_checks():
     segs = segment(track(sig))
     check("segment: late correction (40c) stays one note", len(segs) == 1, f"{segs}")
 
-    # quick step to a flat note (E to a flat F: ~58 cents, in 30 ms) splits; a smaller step or a slow scoop does not
-    for step, ms, want, label in [(58, 30, 2, "quick 58c step splits"), (45, 30, 1, "quick 45c step stays one"),
+    # a step to a flat note (E to a flat F: ~58 cents) splits when it happens between two steady plateaus,
+    # quickly (30 ms) or as a portamento (G4 to F#4: 82 cents in 140 ms); a smaller step or a slow scoop does not
+    for step, ms, want, label in [(58, 30, 2, "quick 58c step splits"), (-82, 140, 2, "140 ms 82c portamento between plateaus splits"),
+                                  (45, 30, 1, "quick 45c step stays one"),
                                   (58, 300, 1, "slow 58c glide stays one"), (-58, 250, 1, "slow 58c scoop stays one")]:
         sig = synth_bowed(np.concatenate([track_const(0, 300), track_glide(0, step, ms), track_const(step, 300)]), a4)
         segs = segment(track(sig))

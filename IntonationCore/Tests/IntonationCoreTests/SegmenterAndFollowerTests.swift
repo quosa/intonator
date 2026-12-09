@@ -29,8 +29,8 @@ final class SegmenterTests: XCTestCase {
         XCTAssertEqual(segments(s).count, 1)
     }
 
-    /// A step to a flat note (E to a flat F: about 58 cents) is quick, so it is a new note,
-    /// while the same distance as a slow glide or a smaller step is not.
+    /// A step to a flat note (E to a flat F: about 58 cents) between two steady plateaus is a new note,
+    /// whether quick or a portamento (G4 to F#4: 82 cents in 140 ms), while a slow glide or a smaller step is not.
     private func stepSignal(_ cents: Double, ms: Double) -> [Float] {
         synth.bowed(centsTrack: track(synth.constant(0, ms: 300), synth.glide(from: 0, to: cents, ms: ms),
                                       synth.constant(cents, ms: 300)),
@@ -39,6 +39,10 @@ final class SegmenterTests: XCTestCase {
 
     func testQuickStepToFlatNoteSplits() {
         XCTAssertEqual(segments(stepSignal(58, ms: 30)).count, 2)
+    }
+
+    func testPortamentoBetweenPlateausSplits() {
+        XCTAssertEqual(segments(stepSignal(-82, ms: 140)).count, 2)
     }
 
     func testSmallQuickStepStaysOneNote() {

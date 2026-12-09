@@ -36,12 +36,12 @@ flag gets removed when a fix lands. One is left:
 - **Octave error after a jump up** (16.0-16.5 s). The tracker reports D4 and E4 for notes that are
   really D5 and E5 (a spectrum check shows no energy at E4).
 
-Fixed: **E and F slurring into one note** (four cases). The player's F is 25-40 cents flat, so the step
-from E is only about 55-75 cents, under the segmenter's 70 cent change threshold, and the segmenter's
-reference pitch followed the step. `step_cents` (prototype `SegParams`, Swift `SegmenterParameters`,
-default 55) now splits on a quick, steady step of that size; slow glides (scoops) are not affected.
-Side effect measured on the sample packs: 1 of 71 single notes gains a 0.14 s tail segment, and 5 of
-71 bad-pitch / tremolo files split once. If it proves too finicky on real beginners, raise it or set it to 0.
+Fixed: **notes slurring into one** (E to a flat F, G4 down to F#4 in the scales). The player's flat F is only
+55-75 cents from E, under the segmenter's 70 cent threshold, and the G4 to F#4 move is a 140 ms portamento.
+`step_cents` (prototype `SegParams`, Swift `SegmenterParameters`, default 55) with `plateau_ms`, `plateau_cents`
+and `transition_ms` now splits when two steady plateaus that far apart are joined by a short transition. Slow
+glides (scoops) have no steady first plateau and are not affected. If it proves too finicky on real beginners,
+raise `step_cents` or set it to 0.
 
 The score itself (songscription.ai, picture only) was read by hand; bars 20-23 (26-31 s) are left out of
 the cases because the performance there does not line up with it, and the closing cadence after 46 s is not in the score.

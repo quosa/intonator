@@ -8,13 +8,15 @@ public struct SegmenterParameters: Equatable, Sendable {
     public var changeCents: Double = 70
     public var changeMs: Double = 40
     public var minNoteMs: Double = 60
-    /// A plateau this far from the plateau one window earlier starts a new note even when it is
-    /// still within `changeCents` of the note's reference. Steps are fast and scoops are slow, so
-    /// this catches a slurred step to a flat or sharp note (E to a flat F is about 55 to 75 cents,
-    /// not 100). 0 disables it.
+    /// Two steady plateaus (`plateauMs` long, within `plateauCents`) more than `stepCents` apart, joined
+    /// by a transition of at most `transitionMs`, are two notes, even when the pitch moved less than
+    /// `changeCents` (a flat F after E is only about 55 to 75 cents away) or the move was a quick
+    /// portamento (G4 to F#4 in about 140 ms). A scoop has no steady first plateau, so it stays one
+    /// note. 0 disables it.
     public var stepCents: Double = 55
-    /// The new plateau must be this steady (max - min) to count as a step.
-    public var stepStableCents: Double = 25
+    public var plateauMs: Double = 70
+    public var plateauCents: Double = 12
+    public var transitionMs: Double = 230
 
     public init() {}
 }
@@ -22,8 +24,8 @@ public struct SegmenterParameters: Equatable, Sendable {
 /// Splits a stream of pitch frames into played notes.
 ///
 /// A note ends at a run of non-clear frames (bow change, silence, rest) or when the pitch
-/// jumps to a new steady value (a slurred note change), or makes a quick step of `stepCents`
-/// or more. Small or slow glides inside a note (scoops, late corrections) stay in one note.
+/// jumps to a new steady value (a slurred note change), or moves between two steady plateaus
+/// `stepCents` or more apart. Small or slow glides inside a note (scoops, late corrections) stay in one note.
 public final class NoteSegmenter {
     public let parameters: SegmenterParameters
     /// Every frame appended so far; segment ranges index into this array.
@@ -32,12 +34,17 @@ public final class NoteSegmenter {
     private let gapFrames: Int
     private let changeFrames: Int
     private let minNoteFrames: Int
+    private let plateauFrames: Int
+    private let transitionFrames: Int
 
     private var inNote = false
     private var start = 0
     private var badRun = 0
     private var reference: Double?          // MIDI of the current note, once established
     private var history: [(index: Int, midi: Double)] = []
+    private var lastPlateau: Double?        // median of the previous steady plateau of this note
+    private var lastPlateauEnd = 0          // history.count when it was last seen
+    private var inPlateau = false
 
     public init(parameters: SegmenterParameters = SegmenterParameters(), hopSeconds: Double) {
         self.parameters = parameters
@@ -45,6 +52,8 @@ public final class NoteSegmenter {
         gapFrames = max(1, Int((parameters.gapMs / hopMs).rounded()))
         changeFrames = max(1, Int((parameters.changeMs / hopMs).rounded()))
         minNoteFrames = max(1, Int((parameters.minNoteMs / hopMs).rounded()))
+        plateauFrames = max(2, Int((parameters.plateauMs / hopMs).rounded()))
+        transitionFrames = max(1, Int((parameters.transitionMs / hopMs).rounded()))
     }
 
     /// Start index of the note currently sounding, if any.
@@ -87,14 +96,23 @@ public final class NoteSegmenter {
                 begin(at: newStart, history: Array(recent))
                 return closed
             }
-            if parameters.stepCents > 0 && history.count >= 3 * changeFrames {
-                let prior = history[(history.count - 3 * changeFrames)..<(history.count - 2 * changeFrames)].map { $0.midi }
-                let jump = abs(NoteAnalyzer.median(midis) - NoteAnalyzer.median(prior)) * 100
-                if jump > parameters.stepCents && spread < parameters.stepStableCents {
-                    let newStart = recent.first!.index
-                    close(end: newStart, into: &closed)
-                    begin(at: newStart, history: Array(recent))
-                    return closed
+            if parameters.stepCents > 0 && history.count >= plateauFrames {
+                let window = history.suffix(plateauFrames).map { $0.midi }
+                if (window.max()! - window.min()!) * 100 < parameters.plateauCents {     // steady for plateauMs
+                    let med = NoteAnalyzer.median(window)
+                    if !inPlateau, let last = lastPlateau,
+                       history.count - lastPlateauEnd <= transitionFrames + plateauFrames,
+                       abs(med - last) * 100 > parameters.stepCents {
+                        let newStart = history[history.count - plateauFrames].index
+                        close(end: newStart, into: &closed)
+                        begin(at: newStart, history: Array(history.suffix(plateauFrames)))
+                        return closed
+                    }
+                    inPlateau = true
+                    lastPlateau = med
+                    lastPlateauEnd = history.count
+                } else {
+                    inPlateau = false
                 }
             }
             if history.count % minNoteFrames == 0 {
@@ -130,6 +148,9 @@ public final class NoteSegmenter {
         start = index
         badRun = 0
         reference = nil
+        lastPlateau = nil
+        lastPlateauEnd = 0
+        inPlateau = false
         self.history = history
     }
 
