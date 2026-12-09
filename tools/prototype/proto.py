@@ -5,6 +5,9 @@ implementation. Keep the logic in step with Sources/IntonationCore.
 
     python3 -I tools/prototype/proto.py            # run the synthetic checks
     python3 -I tools/prototype/proto.py take.wav 69 # analyse a recording as one note (MIDI 69 = A4)
+    python3 -I tools/prototype/proto.py --notes take.wav [--expect "E4 F4 A4 ..."]
+                                                    # transcribe a recording into notes; optionally
+                                                    # align against an expected sequence
 """
 
 from __future__ import annotations
@@ -444,17 +447,156 @@ def run_checks():
     sig = synth_bowed(np.concatenate([track_const(-40, 200), track_glide(-40, 0, 20), track_const(0, 400)]), a4)
     segs = segment(track(sig))
     check("segment: late correction (40c) stays one note", len(segs) == 1, f"{segs}")
+
+    # Real recording: one sustained D5 (Freesound 356181, see samples/ATTRIBUTION.md).
+    # It is tuned ~10c sharp of A=440, so the grade is asserted at A=442 and only a
+    # loose range at A=440, to stay independent of where the good/bad threshold sits.
+    import os
+    sample = os.path.join(os.path.dirname(os.path.abspath(__file__)), "samples", "violin-d5.wav")
+    if os.path.exists(sample):
+        data, sr = load_wav(sample)
+        frames = track(data, sr)
+        notes = transcribe(frames)
+        check("real D5: one note, named D5", len(notes) == 1 and notes[0]["midi"] == 74,
+              f"{[midi_name(n['midi']) for n in notes]}")
+        r440 = analyze_note(frames, midi_to_hz(74))
+        check("real D5: within 15c of A=440", abs(r440.held_cents) < 15, f"held={r440.held_cents:.1f}")
+        r = analyze_note(frames, midi_to_hz(74, 442.0))
+        check("real D5 at A=442: graded good on pitch, approach and steadiness",
+              r.approach == "clean" and all(g == 0 for g in r.grades.values()),
+              f"held={r.held_cents:.1f} {r.approach} sd={r.steadiness:.1f} {r.grades}")
+        check("real D5: steady (SD < 6c)", r.steadiness < 6, f"sd={r.steadiness:.1f}")
     return ok
 
 
+# --------------------------------------------------------------------------- transcription
+
+NOTE_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
+
+
+def load_wav(path: str) -> tuple[np.ndarray, int]:
+    import wave
+    with wave.open(path) as w:
+        sr = w.getframerate()
+        width, channels = w.getsampwidth(), w.getnchannels()
+        raw = w.readframes(w.getnframes())
+    if width == 1:
+        data = (np.frombuffer(raw, dtype=np.uint8).astype(float) - 128) / 128
+    elif width == 3:   # 24-bit little-endian: sign-extend via the top byte
+        b = np.frombuffer(raw, dtype=np.uint8).reshape(-1, 3).astype(np.int32)
+        data = ((b[:, 0] | (b[:, 1] << 8) | (b[:, 2] << 16)) << 8 >> 8).astype(float) / 8388608
+    elif width in (2, 4):
+        data = np.frombuffer(raw, dtype=f"<i{width}").astype(float) / 2 ** (8 * width - 1)
+    else:
+        raise ValueError(f"unsupported sample width: {width} bytes")
+    if channels > 1:
+        data = data.reshape(-1, channels).mean(axis=1)
+    return data, sr
+
+
+def midi_name(m: int) -> str:
+    return f"{NOTE_NAMES[m % 12]}{m // 12 - 1}"
+
+
+def parse_note(name: str) -> int:
+    """'E4' -> 64, 'Bb4' -> 70, 'F#5' -> 78."""
+    letter, rest = name[0].upper(), name[1:]
+    semis = {"C": 0, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11}[letter]
+    while rest and rest[0] in "#b":
+        semis += 1 if rest[0] == "#" else -1
+        rest = rest[1:]
+    return semis + 12 * (int(rest) + 1)
+
+
+def transcribe(frames: list[Frame], p: SegParams = SegParams(), confidence: float = 0.80) -> list[dict]:
+    """Segment and report each note: onset, duration, median MIDI (float), rounded MIDI, cents."""
+    out = []
+    for s, e in segment(frames, p):
+        ms = [69 + 12 * math.log2(f.f0 / 440.0) for f in frames[s:e] if f.conf >= confidence and f.f0 > 0]
+        if not ms:
+            continue
+        m = float(np.median(ms))
+        r = round(m)
+        out.append({"t": frames[s].t, "dur": frames[e - 1].t - frames[s].t, "midi": r, "cents": (m - r) * 100})
+    return out
+
+
+def collapse_repeats(notes: list[dict]) -> list[dict]:
+    """Merge consecutive notes of the same pitch: repeated tones without a gap in the
+    bow come out of the segmenter as one note, and a score has them as several."""
+    out: list[dict] = []
+    for n in notes:
+        if out and out[-1]["midi"] == n["midi"]:
+            out[-1] = {**out[-1], "dur": n["t"] + n["dur"] - out[-1]["t"]}
+        else:
+            out.append(n)
+    return out
+
+
+def align(detected: list[int], expected: list[int]) -> list[tuple[int | None, int | None]]:
+    """Edit-distance alignment; pairs (detected, expected) with None for insert/delete."""
+    n, m = len(detected), len(expected)
+    cost = [[0] * (m + 1) for _ in range(n + 1)]
+    for i in range(1, n + 1):
+        cost[i][0] = i
+    for j in range(1, m + 1):
+        cost[0][j] = j
+    for i in range(1, n + 1):
+        for j in range(1, m + 1):
+            cost[i][j] = min(cost[i - 1][j] + 1, cost[i][j - 1] + 1,
+                             cost[i - 1][j - 1] + (detected[i - 1] != expected[j - 1]))
+    pairs, i, j = [], n, m
+    while i > 0 or j > 0:
+        if i > 0 and j > 0 and cost[i][j] == cost[i - 1][j - 1] + (detected[i - 1] != expected[j - 1]):
+            pairs.append((i - 1, j - 1)); i -= 1; j -= 1
+        elif i > 0 and cost[i][j] == cost[i - 1][j] + 1:
+            pairs.append((i - 1, None)); i -= 1
+        else:
+            pairs.append((None, j - 1)); j -= 1
+    return pairs[::-1]
+
+
+def report_notes(path: str, expect: str | None) -> None:
+    data, sr = load_wav(path)
+    notes = transcribe(track(data, sr))
+    unit = float(np.median([n["dur"] for n in notes])) if notes else 0.0
+    print(f"{len(notes)} notes, median length {unit:.2f}s")
+    for n in notes:
+        print(f"{n['t']:7.2f}s  {n['dur']:5.2f}s  {midi_name(n['midi']):<4} {n['cents']:+4.0f}c")
+    if not expect:
+        return
+    exp = [parse_note(x) for x in expect.split()]
+    exp = [m for i, m in enumerate(exp) if i == 0 or m != exp[i - 1]]
+    notes = collapse_repeats(notes)
+    det = [n["midi"] for n in notes]
+    print(f"\nafter merging repeated pitches: {len(notes)} detected, {len(exp)} expected")
+    # Compare the expected sequence against the best-matching window of the transcription
+    # (the recording usually holds more than one phrase), at the best transposition.
+    best = None
+    for shift in range(-24, 25):
+        target = [x + shift for x in exp]
+        for start in range(0, max(1, len(det) - len(exp) + 1)):
+            window = det[start:start + len(exp) + 2]
+            d = sum(1 for a, b in align(window, target) if a is None or b is None or window[a] != target[b])
+            if best is None or d < best[0]:
+                best = (d, shift, start)
+    d, shift, start = best
+    window = det[start:start + len(exp) + 2]
+    target = [x + shift for x in exp]
+    print(f"\nbest match: transposed {shift:+d} semitones, starting at note #{start} ({notes[start]['t']:.2f}s), "
+          f"{d} differences over {len(exp)} expected notes")
+    for a, b in align(window, target):
+        da = midi_name(window[a]) if a is not None else "-"
+        eb = midi_name(target[b]) if b is not None else "-"
+        print(f"  detected {da:<4} expected {eb:<4} {'' if da == eb else '<-- differs'}")
+
+
 if __name__ == "__main__":
-    if len(sys.argv) == 3:
-        import wave
-        with wave.open(sys.argv[1]) as w:
-            sr = w.getframerate()
-            data = np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16).astype(float) / 32768
-            if w.getnchannels() > 1:
-                data = data.reshape(-1, w.getnchannels()).mean(axis=1)
+    if len(sys.argv) >= 3 and sys.argv[1] == "--notes":
+        expect = sys.argv[sys.argv.index("--expect") + 1] if "--expect" in sys.argv else None
+        report_notes(sys.argv[2], expect)
+    elif len(sys.argv) == 3:
+        data, sr = load_wav(sys.argv[1])
         frames = track(data, sr)
         print(analyze_note(frames, midi_to_hz(float(sys.argv[2]))))
     else:
