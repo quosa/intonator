@@ -87,6 +87,15 @@ final class NoteAnalyzerTests: XCTestCase {
         XCTAssertEqual(r.overall, .wayOff)
     }
 
+    /// A few frames at a subharmonic (seen near bow releases on real recordings) must not make a steady note unsteady.
+    func testTrackerGlitchFramesAreIgnoredForSteadiness() {
+        var f = frames(synth.bowed(centsTrack: synth.constant(0, ms: 600), frequency: hz(Midi.a4)))
+        for i in [f.count - 40, f.count - 39, f.count - 20, f.count - 19, f.count - 18] { f[i].frequency /= 3 }
+        let r = NoteAnalyzer.analyze(frames: f, targetFrequency: hz(Midi.a4))
+        XCTAssertLessThan(r.steadinessCents, 3)
+        XCTAssertEqual(r.steadinessGrade, .good)
+    }
+
     func testNoisySteadyNote() {
         let r = analyze(synth.bowed(centsTrack: synth.constant(-8, ms: 500), frequency: hz(Midi.a4), scratchMs: 30, noiseDB: -25),
                         midi: Midi.a4)

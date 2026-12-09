@@ -3,7 +3,7 @@
 #
 #   tools/prototype/fetch_samples.sh                  # latest samples release, set "core"
 #   tools/prototype/fetch_samples.sh all              # latest release, every set
-#   tools/prototype/fetch_samples.sh core badly       # chosen sets
+#   tools/prototype/fetch_samples.sh core scales      # chosen sets: core, badly, scales, scales-badly
 #   tools/prototype/fetch_samples.sh -t samples-v2    # a specific release (or SAMPLES_TAG=...)
 #
 # "Latest" means the newest published, non-prerelease release whose tag starts with
@@ -24,7 +24,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 [ ${#sets[@]} -gt 0 ] || sets=(core)
-ALL_SETS=(core badly)
+ALL_SETS=(core badly scales scales-badly)
 [ "${sets[0]}" = all ] && sets=("${ALL_SETS[@]}")
 
 here="$(cd "$(dirname "$0")" && pwd)"

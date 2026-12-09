@@ -22,7 +22,7 @@ SR = 48_000
 HOP = 256
 FRAME = 2048
 F_MIN = 120.0
-F_MAX = 1500.0
+F_MAX = 1800.0   # up to A6; G6 (1568 Hz) is in real beginner repertoire
 YIN_THRESHOLD = 0.15
 
 
@@ -167,6 +167,10 @@ class Thresholds:
     pitch_bad: float = 25.0
     steady_good: float = 6.0
     steady_bad: float = 12.0
+    # Frames this far from the note's pitch are tracker glitches (the YIN estimate jumping to a
+    # subharmonic near a bow release, 17 ms or so), not playing, and are ignored for steadiness.
+    # Without this, one such frame turned a perfect note into "SD 100+ cents" (10% of scale notes).
+    steady_outlier: float = 200.0
 
 
 @dataclass
@@ -215,6 +219,14 @@ def _fit_slope(t: np.ndarray, c: np.ndarray) -> float:
     return float(np.sum((t - tm) * (c - cm)) / den) if den > 0 else 0.0
 
 
+def _steadiness(c: np.ndarray, th: "Thresholds") -> float:
+    """SD (cents) of a settled pitch track, ignoring tracker glitches far from the note's pitch.
+    Measured over the settled plateau only: a pitch droop at the bow release is reported as drift,
+    not counted as wobble (128 of 1020 good scale notes were graded unsteady because of it)."""
+    keep = c[np.abs(c - np.median(c)) <= th.steady_outlier]
+    return float(np.std(keep if len(keep) >= 3 else c))
+
+
 def _grade(value: float, good: float, bad: float) -> int:
     v = abs(value)
     return 0 if v <= good else (1 if v <= bad else 2)
@@ -245,7 +257,7 @@ def analyze_note(frames: list[Frame], target_hz: float, th: Thresholds = Thresho
     if plateau_ms < max(100.0, 0.4 * total_ms):
         held = float(np.median(c))
         r = NoteResult(held_cents=held, start_cents=start_cents, approach="unsteady",
-                       steadiness=float(np.std(c)))
+                       steadiness=_steadiness(c, th))
     else:
         held = float(np.median(c[i0:i1]))
         # refine plateau ends to the +-tol band around the held pitch
@@ -273,7 +285,7 @@ def analyze_note(frames: list[Frame], target_hz: float, th: Thresholds = Thresho
             drift = float(np.median(tail) - held)
         r = NoteResult(held_cents=held, start_cents=start_cents, settle_ms=float(settle_ms),
                        approach=approach, wrong_plateau_cents=wrong, drift_cents=drift,
-                       steadiness=float(np.std(c[i0:])))
+                       steadiness=_steadiness(c[i0:i1], th))
     r.grades = {
         "pitch": _grade(r.held_cents, th.pitch_good, th.pitch_bad),
         "approach": 0 if r.approach in ("clean", "unsteady") else _grade(r.settle_ms, th.clean_ms, th.audible_ms),
@@ -293,14 +305,22 @@ class SegParams:
     change_cents: float = 70.0     # stable pitch this far from the current note starts a new one
     change_ms: float = 40.0
     min_note_ms: float = 60.0
+    # Two steady plateaus (plateau_ms long, within plateau_cents) more than step_cents apart, joined by
+    # a transition of at most transition_ms, are two notes, even when the pitch moved less than
+    # change_cents (a flat F after E is only ~55-75 cents away) or the move was a quick portamento
+    # (G4 to F#4 in ~140 ms). A scoop has no steady first plateau, so it stays one note. 0 disables it.
+    step_cents: float = 55.0
+    plateau_ms: float = 70.0
+    plateau_cents: float = 12.0
+    transition_ms: float = 230.0
 
 
 def segment(frames: list[Frame], p: SegParams = SegParams()) -> list[tuple[int, int]]:
     """Split a frame stream into note segments [start, end) of frame indices.
 
     Boundaries: a run of non-confident frames (bow change, silence, rest), or a
-    sustained jump in pitch (slur to a new note). Small glides inside a note
-    (scoops, late corrections < change_cents) stay in one segment.
+    sustained jump in pitch (slur to a new note), or two steady plateaus step_cents or more apart (see SegParams).
+    Small or slow glides inside a note (scoops, late corrections) stay in one segment.
     """
     if not frames:
         return []
@@ -308,6 +328,8 @@ def segment(frames: list[Frame], p: SegParams = SegParams()) -> list[tuple[int, 
     gap_n = max(1, round(p.gap_ms / hop_ms))
     chg_n = max(1, round(p.change_ms / hop_ms))
     min_n = max(1, round(p.min_note_ms / hop_ms))
+    plat_n = max(2, round(p.plateau_ms / hop_ms))
+    trans_n = max(1, round(p.transition_ms / hop_ms))
     good = [f.conf >= p.confidence and f.f0 > 0 for f in frames]
     segs = []
     i, n = 0, len(frames)
@@ -320,6 +342,7 @@ def segment(frames: list[Frame], p: SegParams = SegParams()) -> list[tuple[int, 
         bad_run = 0
         ref = None             # reference pitch (midi float) of current note, once established
         hist = []
+        last_plat, last_plat_end, in_plat = None, 0, False   # previous steady plateau (median, end index)
         j = i
         while j < n:
             if not good[j]:
@@ -339,6 +362,18 @@ def segment(frames: list[Frame], p: SegParams = SegParams()) -> list[tuple[int, 
                         (max(recent) - min(recent)) * 100 < p.change_cents:
                     j = j - chg_n + 1
                     break
+                if p.step_cents > 0 and len(hist) >= plat_n:
+                    win = hist[-plat_n:]
+                    if (max(win) - min(win)) * 100 < p.plateau_cents:      # steady for plateau_ms
+                        med = float(np.median(win))
+                        if not in_plat and last_plat is not None and \
+                                len(hist) - last_plat_end <= trans_n + plat_n and \
+                                abs(med - last_plat) * 100 > p.step_cents:
+                            j = j - plat_n + 1
+                            break
+                        in_plat, last_plat, last_plat_end = True, med, len(hist)
+                    else:
+                        in_plat = False
                 if len(hist) % min_n == 0:
                     ref = float(np.median(hist[-min_n:]))
             j += 1
@@ -477,6 +512,160 @@ def check_played_badly_pack(check) -> None:
               trem_flagged / trem_total >= 0.50, f"{trem_flagged} of {trem_total}")
 
 
+# "The Streets of Cairo" impression (Freesound 42954, samples/hoochie_violin.wav), notes from a
+# songscription.ai transcription (2/4, D minor, 94 bpm). The player does the tune three times:
+# 0-16 s as written, 16-31 s an octave up (bars 12-23), 31-46 s as written again, then a
+# closing cadence that is not in the score. Each case is one figure with its expected notes
+# (repeated pitches merged, because the segmenter merges them too; the 32nd-note ornament in
+# "E. F E" is too short to be detected and is not expected). Windows are onset times in seconds.
+# known_issue = the detector currently gets this wrong; if it starts passing, the check fails
+# so the flag gets removed (see the README for what each issue is). The E-to-F slurs used to be
+# known issues: the player's F is 25-40 cents flat, so the step is only ~55-75 cents (see
+# SegParams.step_cents).
+HOOCHIE_CASES = [
+    # name, from s, to s, expected notes, known issue
+    ("pass 1: opening D E F E D E (bars 0-2)", 0.0, 3.5, "D4 E4 F4 E4 D4 E4", None),
+    ("pass 1: F A E F (bar 3)", 3.5, 4.8, "F4 A4 E4 F4", None),
+    ("pass 1: D F G A, A repeated as 16ths (bars 4-5)", 4.8, 7.75, "D4 F4 G4 A4", None),
+    ("pass 1: G E F, slurred E to F (bar 6)", 7.75, 8.7, "G4 E4 F4", None),
+    ("pass 1: G F D E (bars 7-8)", 8.7, 11.3, "G4 F4 D4 E4", None),
+    ("pass 1: F E D E (bars 9-10)", 11.3, 13.9, "F4 E4 D4 E4", None),
+    ("pass 1: F A E F (bar 11)", 13.9, 15.2, "F4 A4 E4 F4", None),
+    ("pass 2: jump up, D4 D5 E5 F5 E5 (bars 12-13)", 15.2, 17.9, "D4 D5 E5 F5 E5", "octave error after a jump up"),
+    ("pass 2: D5 E5 F5 A5 E5 F5 (bars 14-15)", 17.9, 20.4, "D5 E5 F5 A5 E5 F5", None),
+    ("pass 2: D5 F5 G5 A5 (bars 16-17)", 20.4, 23.3, "D5 F5 G5 A5", None),
+    ("pass 2: G5 E5 F5 G5 (bars 18-19)", 23.3, 25.8, "G5 E5 F5 G5", None),
+    ("pass 3: opening D E F E D E", 31.2, 34.5, "D4 E4 F4 E4 D4 E4", None),
+    ("pass 3: F A E F D (bars 3-4)", 34.5, 36.4, "F4 A4 E4 F4 D4", None),
+    ("pass 3: F G A (bars 4-5)", 36.4, 38.4, "F4 G4 A4", None),
+    ("pass 3: G E F, E to F split correctly (bar 6)", 38.6, 39.7, "G4 E4 F4", None),
+    ("pass 3: G F D E (bars 8)", 40.9, 42.2, "G4 F4 D4 E4", None),
+    ("pass 3: F E D E (bars 9-10)", 42.2, 44.7, "F4 E4 D4 E4", None),
+]
+
+
+def check_hoochie(check) -> None:
+    """Per-figure transcription checks on the 'Streets of Cairo' recording (see HOOCHIE_CASES)."""
+    import os
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "samples", "hoochie_violin.wav")
+    if not os.path.exists(path):
+        print("SKIP  hoochie transcription (samples/hoochie_violin.wav not found)")
+        return
+    data, sr = load_wav(path)
+    notes = collapse_repeats([n for n in transcribe(track(data, sr)) if n["dur"] >= 0.12])
+    for name, lo, hi, expect, known in HOOCHIE_CASES:
+        got = " ".join(midi_name(n["midi"]) for n in notes if lo <= n["t"] < hi)
+        want = " ".join(midi_name(parse_note(x)) for x in expect.split())
+        if known is None:
+            check(f"hoochie {name}", got == want, f"{got}" if got == want else f"got {got}, expected {want}")
+        elif got == want:
+            check(f"hoochie {name}: known issue ({known}) now fixed, remove the flag", False, got)
+        else:
+            print(f"XFAIL hoochie {name}: {known}; got {got}, expected {want}")
+
+
+# Freesound packs 20226 (violin scales) and 20225 (played badly), MTG good-sounds, CC BY 3.0:
+# <id>__mtg__violin-<a|d|g>-<major|natural-minor>[-bad-pitch-staccato].wav, one octave up and back
+# down (15 notes), starting on A4, D4 or G3.
+SCALE_START = {"a": 69, "d": 62, "g": 55}
+SCALE_STEPS = {"major": [0, 2, 4, 5, 7, 9, 11, 12], "natural-minor": [0, 2, 3, 5, 7, 8, 10, 12]}
+# Eight files are mislabelled in the pack (found by reading the notes the detector heard and
+# checking them by ear): id -> the scale actually played.
+SCALE_ACTUAL = {"356195": ("d", "major"), "356236": ("d", "major"), "356346": ("a", "major"),
+                "356434": ("a", "major"), "356430": ("g", "major"), "356348": ("g", "natural-minor"),
+                "356437": ("g", "natural-minor"), "356338": ("d", "natural-minor")}
+SCALE_TRUNCATED = {"356388": 11}    # the recording ends after 11 of the 15 notes
+SCALE_PASS_RATE = 0.90              # measured 70 of 74
+
+
+def _scale_dir(env: str, name: str) -> str:
+    import os
+    return os.environ.get(env) or os.path.join(os.path.dirname(os.path.abspath(__file__)), "samples", name)
+
+
+def _scale_files(d: str, pattern: str) -> list[str]:
+    """Matching files, every third one unless $SCALES_ALL is set (a full run takes minutes)."""
+    import glob
+    import os
+    import re
+    files = [f for f in sorted(glob.glob(os.path.join(d, "*.wav"))) if re.search(pattern, f)]
+    return files if os.environ.get("SCALES_ALL") else files[::3]
+
+
+def _scale_notes(frames: list[Frame]) -> list[tuple[int, int, int]]:
+    """(start, end, midi) of each played note of at least 120 ms; adjacent same-pitch notes merged
+    (a repeated or bow-split note)."""
+    out: list[list[int]] = []
+    for s, e in segment(frames):
+        ms = [69 + 12 * math.log2(f.f0 / 440.0) for f in frames[s:e] if f.conf >= 0.80 and f.f0 > 0]
+        if frames[e - 1].t - frames[s].t < 0.12 or not ms:
+            continue
+        m = round(float(np.median(ms)))
+        if out and out[-1][2] == m:
+            out[-1][1] = e
+        else:
+            out.append([s, e, m])
+    return [tuple(x) for x in out]
+
+
+def check_scales_pack(check) -> None:
+    """Good scales: the expected 15 notes come out in order, and the notes are rarely graded bad.
+    Played badly (bad-pitch): most notes are out of tune. Graded at A=440. Trailing extra notes after
+    the last expected one are ignored: the follower is done by then, and they are release noise."""
+    import os
+    import re
+    d = _scale_dir("VIOLIN_SCALES_DIR", "violin-scales")
+    files = _scale_files(d, r"__mtg__violin-[adg]-(major|natural-minor)\.wav$")
+    if not files:
+        print(f"SKIP  scales (no files in {d})")
+    else:
+        passed, notes_n, bad = 0, 0, {"pitch": 0, "approach": 0, "steadiness": 0}
+        failed = []
+        for f in files:
+            m = re.search(r"/(\d+)__mtg__violin-([adg])-(major|natural-minor)\.wav$", f)
+            tag = m.group(1)
+            tonic, mode = SCALE_ACTUAL.get(tag, (m.group(2), m.group(3)))
+            up = [SCALE_START[tonic] + i for i in SCALE_STEPS[mode]]
+            expect = (up + up[-2::-1])[:SCALE_TRUNCATED.get(tag, 15)]
+            data, sr = load_wav(f)
+            frames = track(data, sr)
+            notes = _scale_notes(frames)
+            heard = [n[2] for n in notes]
+            if heard[:len(expect)] != expect:
+                failed.append(f"{tag}: {' '.join(midi_name(x) for x in heard)}")
+                continue
+            passed += 1
+            for (s, e, midi), want in zip(notes, expect):
+                r = analyze_note(frames[s:e], midi_to_hz(want))
+                notes_n += 1
+                for k in bad:
+                    bad[k] += r.grades.get(k, 0) == 2
+        check(f"scales: expected notes in order in >= {SCALE_PASS_RATE:.0%} of {len(files)} files",
+              passed / len(files) >= SCALE_PASS_RATE,
+              f"{passed} of {len(files)}" + "".join(f"\n        {x}" for x in failed[:6]))
+        if notes_n:
+            for k, limit in (("pitch", 0.05), ("approach", 0.03), ("steadiness", 0.02)):
+                check(f"scales: notes graded bad on {k} <= {limit:.0%}", bad[k] / notes_n <= limit,
+                      f"{bad[k]} of {notes_n} ({bad[k] / notes_n:.1%})")
+    d = _scale_dir("VIOLIN_SCALES_BADLY_DIR", "violin-scales-played-badly")
+    files = _scale_files(d, r"-bad-pitch-staccato\.wav$")
+    if not files:
+        print(f"SKIP  scales played badly (no files in {d})")
+        return
+    flagged = 0
+    for f in files:
+        data, sr = load_wav(f)
+        frames = track(data, sr)
+        cents_off = []
+        for s, e, _ in _scale_notes(frames):
+            ms = [69 + 12 * math.log2(fr.f0 / 440.0) for fr in frames[s:e] if fr.conf >= 0.80 and fr.f0 > 0]
+            m = float(np.median(ms))
+            cents_off.append(abs(m - round(m)) * 100)
+        flagged += bool(cents_off) and np.mean([c > 25 for c in cents_off]) > 0.20
+    check("scales played badly: bad-pitch has > 20% of notes over 25c off in >= 90% of files",
+          flagged / len(files) >= 0.90, f"{flagged} of {len(files)}")
+
+
 def run_checks():
     a4 = midi_to_hz(69)
     c3 = midi_to_hz(48)
@@ -490,6 +679,16 @@ def run_checks():
     for off in (0, 7, -12, 30):
         r = _note(synth_bowed(track_const(off, 500), a4), a4)
         check(f"steady {off:+}c held", abs(r.held_cents - off) < 2, f"held={r.held_cents:.2f} {r.approach}")
+
+    # tracker glitches (a few frames at a subharmonic, as seen near bow releases) must not make a steady note unsteady
+    glitchy = track(synth_bowed(track_const(0, 600), a4))
+    for i in (len(glitchy) - 40, len(glitchy) - 39, len(glitchy) - 20, len(glitchy) - 19, len(glitchy) - 18):
+        glitchy[i] = Frame(glitchy[i].t, glitchy[i].f0 / 3.0, glitchy[i].conf, glitchy[i].rms)
+    r = analyze_note(glitchy, a4)
+    check("steady note with subharmonic glitch frames stays steady", r.steadiness < 3 and r.grades["steadiness"] == 0,
+          f"sd={r.steadiness:.1f} {r.grades}")
+    check("real wobble is still unsteady", analyze_note(track(synth_bowed(
+        np.array([20 * math.sin(2 * math.pi * 6 * i / SR) for i in range(int(0.6 * SR))]), a4)), a4).grades["steadiness"] == 2)
 
     r = _note(synth_bowed(track_const(5, 500), c3), c3)
     check("viola C3 steady +5c", abs(r.held_cents - 5) < 2, f"held={r.held_cents:.2f}")
@@ -570,6 +769,15 @@ def run_checks():
     segs = segment(track(sig))
     check("segment: late correction (40c) stays one note", len(segs) == 1, f"{segs}")
 
+    # a step to a flat note (E to a flat F: ~58 cents) splits when it happens between two steady plateaus,
+    # quickly (30 ms) or as a portamento (G4 to F#4: 82 cents in 140 ms); a smaller step or a slow scoop does not
+    for step, ms, want, label in [(58, 30, 2, "quick 58c step splits"), (-82, 140, 2, "140 ms 82c portamento between plateaus splits"),
+                                  (45, 30, 1, "quick 45c step stays one"),
+                                  (58, 300, 1, "slow 58c glide stays one"), (-58, 250, 1, "slow 58c scoop stays one")]:
+        sig = synth_bowed(np.concatenate([track_const(0, 300), track_glide(0, step, ms), track_const(step, 300)]), a4)
+        segs = segment(track(sig))
+        check(f"segment: {label}", len(segs) == want, f"{segs}")
+
     # Real recording: one sustained D5 (Freesound 356181, see samples/ATTRIBUTION.md).
     # It is tuned ~10c sharp of A=440, so the grade is asserted at A=442 and only a
     # loose range at A=440, to stay independent of where the good/bad threshold sits.
@@ -611,6 +819,8 @@ def run_checks():
 
     check_single_note_pack(check)
     check_played_badly_pack(check)
+    check_hoochie(check)
+    check_scales_pack(check)
     return ok
 
 

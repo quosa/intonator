@@ -46,6 +46,9 @@ public struct GradingThresholds: Equatable, Sendable {
     /// Standard deviation (cents) over the settled part.
     public var steadinessGood: Double = 6
     public var steadinessBad: Double = 12
+    /// Frames this far (cents) from the note's pitch are tracker glitches (the estimate jumping to a
+    /// subharmonic near a bow release), not playing, and are ignored for steadiness.
+    public var steadinessOutlierCents: Double = 200
 
     public init() {}
 }
@@ -108,7 +111,7 @@ public enum NoteAnalyzer {
 
         if plateauMs < max(100, 0.4 * voicedMs) {
             r = NoteResult(heldCents: median(c), startCents: startCents, approach: .unsteady)
-            r.steadinessCents = standardDeviation(c)
+            r.steadinessCents = steadiness(c, th)
         } else {
             let held = median(Array(c[i0..<i1]))
             // Narrow the plateau to the +-tolerance band around the held pitch.
@@ -143,7 +146,7 @@ public enum NoteAnalyzer {
 
             r = NoteResult(heldCents: held, startCents: startCents, settleMs: settleMs, approach: approach,
                            wrongPlateauCents: wrong, driftCents: drift,
-                           steadinessCents: standardDeviation(Array(c[i0...])))
+                           steadinessCents: steadiness(Array(c[i0..<i1]), th))
         }
 
         r.voicedMs = voicedMs
@@ -166,6 +169,13 @@ public enum NoteAnalyzer {
         let s = v.sorted()
         let m = s.count / 2
         return s.count % 2 == 1 ? s[m] : (s[m - 1] + s[m]) / 2
+    }
+
+    /// Standard deviation of a settled pitch track, ignoring tracker glitches far from its median.
+    static func steadiness(_ v: [Double], _ th: GradingThresholds) -> Double {
+        let centre = median(v)
+        let kept = v.filter { abs($0 - centre) <= th.steadinessOutlierCents }
+        return standardDeviation(kept.count >= 3 ? kept : v)
     }
 
     static func standardDeviation(_ v: [Double]) -> Double {
