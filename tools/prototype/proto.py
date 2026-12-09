@@ -385,6 +385,7 @@ def check_single_note_pack(check) -> None:
         print(f"SKIP  single-note pack (no files in {d})")
         return
     failures, helds, skipped = [], [], []
+    unclean = 0
     for f in files:
         m = pattern.search(f)
         target = parse_note(m.group(1).upper() + ("#" if m.group(2) else "") + m.group(3))
@@ -407,6 +408,7 @@ def check_single_note_pack(check) -> None:
             continue
         r = analyze_note(frames[s:e], target_hz)
         helds.append(r.held_cents)
+        unclean += r.approach != "clean"
         if r.held_cents is None or abs(r.held_cents) > SINGLE_NOTE_PITCH_TOL:
             failures.append(f"{name}: held {r.held_cents} cents from A={SINGLE_NOTE_PACK_REF_A:.0f} {midi_name(target)}")
     check(f"single-note pack: {len(files) - len(skipped)} files, name matches and within "
@@ -416,6 +418,63 @@ def check_single_note_pack(check) -> None:
     if helds:
         med = float(np.median(np.abs(helds)))
         check("single-note pack: median |held| < 10c", med < 10, f"median={med:.1f}c")
+        # Baseline for the played-badly checks: well-played notes are rarely flagged on approach.
+        check("single-note pack: <= 5% flagged as non-clean approach", unclean / len(helds) <= 0.05,
+              f"{unclean} of {len(helds)}")
+
+
+def check_played_badly_pack(check) -> None:
+    """Freesound pack 20223 (MTG, good-sounds, CC BY 3.0): notes played with a named defect,
+    <id>__mtg__violin-<note>-bad-<defect>.wav. Only defects that are about intonation are
+    asserted, as rates over the pack because single real recordings are noisy:
+
+    * bad-pitch: the player either slides into pitch (approach flagged) or plays a wrong
+      note (the detector hears another note). Measured 36 of 36; asserted >= 90%.
+    * bad-dynamics-tremolo: pitch wobbles with the amplitude, so steadiness should be
+      flagged. Measured 66% (the good pack: ~13%); asserted >= 50%.
+
+    attack, dynamics, richness and timbre defects are not intonation problems and are not
+    asserted. Runs only if the directory exists (default samples/violin-single-notes-played-badly,
+    or $VIOLIN_SINGLE_NOTES_BADLY_DIR).
+    """
+    import glob
+    import os
+    import re
+    d = os.environ.get("VIOLIN_SINGLE_NOTES_BADLY_DIR") or os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), "samples", "violin-single-notes-played-badly")
+    pattern = re.compile(r"__mtg__violin-([a-g])(sharp)?(\d)-bad-(pitch|dynamics-tremolo)\.wav$")
+    files = [f for f in sorted(glob.glob(os.path.join(d, "*.wav"))) if pattern.search(f)]
+    if not files:
+        print(f"SKIP  played-badly pack (no files in {d})")
+        return
+    pitch_total = pitch_flagged = trem_total = trem_flagged = 0
+    for f in files:
+        m = pattern.search(f)
+        target = parse_note(m.group(1).upper() + ("#" if m.group(2) else "") + m.group(3))
+        hz = midi_to_hz(target, SINGLE_NOTE_PACK_REF_A)
+        if hz > F_MAX:
+            continue
+        data, sr = load_wav(f)
+        frames = track(data, sr)
+        segs = segment(frames)
+        if not segs:
+            continue
+        s, e = max(segs, key=lambda x: x[1] - x[0])
+        heard = round(float(np.median([69 + 12 * math.log2(fr.f0 / SINGLE_NOTE_PACK_REF_A)
+                                       for fr in frames[s:e] if fr.conf >= 0.80 and fr.f0 > 0])))
+        r = analyze_note(frames[s:e], hz)
+        if m.group(4) == "pitch":
+            pitch_total += 1
+            pitch_flagged += heard != target or r.approach != "clean" or r.grades["pitch"] == 2
+        elif heard == target:
+            trem_total += 1
+            trem_flagged += r.grades["steadiness"] > 0
+    if pitch_total:
+        check("played-badly: bad-pitch caught (wrong note or flagged approach) in >= 90%",
+              pitch_flagged / pitch_total >= 0.90, f"{pitch_flagged} of {pitch_total}")
+    if trem_total:
+        check("played-badly: tremolo flagged as unsteady in >= 50%",
+              trem_flagged / trem_total >= 0.50, f"{trem_flagged} of {trem_total}")
 
 
 def run_checks():
@@ -551,6 +610,7 @@ def run_checks():
         check("real G4 bad pitch: settled pitch is good", r.grades["pitch"] == 0, f"held={r.held_cents:.1f}")
 
     check_single_note_pack(check)
+    check_played_badly_pack(check)
     return ok
 
 
