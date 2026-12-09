@@ -69,3 +69,10 @@ App/*.xcodeproj/
 App/Intonator/Info.plist
 App/build/
 App/screenshots/
+
+# Test recordings: fetched from a GitHub release by tools/prototype/fetch_samples.sh
+# (built by package_samples.sh). Only the attribution file is versioned.
+tools/prototype/samples/*
+!tools/prototype/samples/ATTRIBUTION.md
+!tools/prototype/samples/README.md
+tools/prototype/dist/

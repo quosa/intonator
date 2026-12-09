@@ -44,4 +44,8 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install numpy
+      - name: Fetch real-recording samples (latest samples-* release)
+        run: tools/prototype/fetch_samples.sh || echo "::warning::no samples release available, real-recording checks are skipped"
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
       - run: python -I tools/prototype/proto.py

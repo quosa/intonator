@@ -5,6 +5,9 @@ implementation. Keep the logic in step with Sources/IntonationCore.
 
     python3 -I tools/prototype/proto.py            # run the synthetic checks
     python3 -I tools/prototype/proto.py take.wav 69 # analyse a recording as one note (MIDI 69 = A4)
+    python3 -I tools/prototype/proto.py --notes take.wav [--expect "E4 F4 A4 ..."]
+                                                    # transcribe a recording into notes; optionally
+                                                    # align against an expected sequence
 """
 
 from __future__ import annotations
@@ -352,6 +355,128 @@ def _note(sig, target_hz):
     return analyze_note(track(sig), target_hz)
 
 
+SINGLE_NOTE_PACK_REF_A = 442.0     # the good-sounds recordings state "tuning reference 442"
+SINGLE_NOTE_PITCH_TOL = 35.0       # cents, loose: players are not perfect
+
+
+def single_note_pack_dir() -> str:
+    import os
+    return os.environ.get("VIOLIN_SINGLE_NOTES_DIR") or os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), "samples", "violin-single-notes")
+
+
+def check_single_note_pack(check) -> None:
+    """Data-driven check over Freesound pack 20224 (MTG, good-sounds), CC BY 3.0.
+
+    The pack is too big to commit (about 80 MB), so this only runs when the directory
+    exists (default samples/violin-single-notes, or $VIOLIN_SINGLE_NOTES_DIR).
+    The target note comes from the file name: <id>__mtg__violin-<note>[sharp]<octave>.wav,
+    e.g. violin-fsharp5.wav. The 'overall-quality-of-single-note-violin-*' files are
+    skipped: their names drop the 'sharp', so the name does not say which note was played.
+    """
+    import glob
+    import os
+    import re
+    d = single_note_pack_dir()
+    files = sorted(glob.glob(os.path.join(d, "*__mtg__violin-*.wav")))
+    pattern = re.compile(r"__mtg__violin-([a-g])(sharp)?(\d)\.wav$")
+    files = [f for f in files if pattern.search(f)]
+    if not files:
+        print(f"SKIP  single-note pack (no files in {d})")
+        return
+    failures, helds, skipped = [], [], []
+    unclean = 0
+    for f in files:
+        m = pattern.search(f)
+        target = parse_note(m.group(1).upper() + ("#" if m.group(2) else "") + m.group(3))
+        target_hz = midi_to_hz(target, SINGLE_NOTE_PACK_REF_A)
+        name = os.path.basename(f)
+        if target_hz > F_MAX:        # above the tracker's range: expected to fail, not tested
+            skipped.append(name)
+            continue
+        data, sr = load_wav(f)
+        frames = track(data, sr)
+        segs = segment(frames)
+        if not segs:
+            failures.append(f"{name}: no note found")
+            continue
+        s, e = max(segs, key=lambda x: x[1] - x[0])     # the main tone; bow noise may add tiny extras
+        heard = [69 + 12 * math.log2(fr.f0 / SINGLE_NOTE_PACK_REF_A) for fr in frames[s:e]
+                 if fr.conf >= 0.80 and fr.f0 > 0]
+        if round(float(np.median(heard))) != target:
+            failures.append(f"{name}: heard {midi_name(round(float(np.median(heard))))}, expected {midi_name(target)}")
+            continue
+        r = analyze_note(frames[s:e], target_hz)
+        helds.append(r.held_cents)
+        unclean += r.approach != "clean"
+        if r.held_cents is None or abs(r.held_cents) > SINGLE_NOTE_PITCH_TOL:
+            failures.append(f"{name}: held {r.held_cents} cents from A={SINGLE_NOTE_PACK_REF_A:.0f} {midi_name(target)}")
+    check(f"single-note pack: {len(files) - len(skipped)} files, name matches and within "
+          f"{SINGLE_NOTE_PITCH_TOL:.0f}c", not failures,
+          f"{len(failures)} failures; skipped {len(skipped)} above {F_MAX:.0f} Hz" +
+          "".join(f"\n        {x}" for x in failures))
+    if helds:
+        med = float(np.median(np.abs(helds)))
+        check("single-note pack: median |held| < 10c", med < 10, f"median={med:.1f}c")
+        # Baseline for the played-badly checks: well-played notes are rarely flagged on approach.
+        check("single-note pack: <= 5% flagged as non-clean approach", unclean / len(helds) <= 0.05,
+              f"{unclean} of {len(helds)}")
+
+
+def check_played_badly_pack(check) -> None:
+    """Freesound pack 20223 (MTG, good-sounds, CC BY 3.0): notes played with a named defect,
+    <id>__mtg__violin-<note>-bad-<defect>.wav. Only defects that are about intonation are
+    asserted, as rates over the pack because single real recordings are noisy:
+
+    * bad-pitch: the player either slides into pitch (approach flagged) or plays a wrong
+      note (the detector hears another note). Measured 36 of 36; asserted >= 90%.
+    * bad-dynamics-tremolo: pitch wobbles with the amplitude, so steadiness should be
+      flagged. Measured 66% (the good pack: ~13%); asserted >= 50%.
+
+    attack, dynamics, richness and timbre defects are not intonation problems and are not
+    asserted. Runs only if the directory exists (default samples/violin-single-notes-played-badly,
+    or $VIOLIN_SINGLE_NOTES_BADLY_DIR).
+    """
+    import glob
+    import os
+    import re
+    d = os.environ.get("VIOLIN_SINGLE_NOTES_BADLY_DIR") or os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), "samples", "violin-single-notes-played-badly")
+    pattern = re.compile(r"__mtg__violin-([a-g])(sharp)?(\d)-bad-(pitch|dynamics-tremolo)\.wav$")
+    files = [f for f in sorted(glob.glob(os.path.join(d, "*.wav"))) if pattern.search(f)]
+    if not files:
+        print(f"SKIP  played-badly pack (no files in {d})")
+        return
+    pitch_total = pitch_flagged = trem_total = trem_flagged = 0
+    for f in files:
+        m = pattern.search(f)
+        target = parse_note(m.group(1).upper() + ("#" if m.group(2) else "") + m.group(3))
+        hz = midi_to_hz(target, SINGLE_NOTE_PACK_REF_A)
+        if hz > F_MAX:
+            continue
+        data, sr = load_wav(f)
+        frames = track(data, sr)
+        segs = segment(frames)
+        if not segs:
+            continue
+        s, e = max(segs, key=lambda x: x[1] - x[0])
+        heard = round(float(np.median([69 + 12 * math.log2(fr.f0 / SINGLE_NOTE_PACK_REF_A)
+                                       for fr in frames[s:e] if fr.conf >= 0.80 and fr.f0 > 0])))
+        r = analyze_note(frames[s:e], hz)
+        if m.group(4) == "pitch":
+            pitch_total += 1
+            pitch_flagged += heard != target or r.approach != "clean" or r.grades["pitch"] == 2
+        elif heard == target:
+            trem_total += 1
+            trem_flagged += r.grades["steadiness"] > 0
+    if pitch_total:
+        check("played-badly: bad-pitch caught (wrong note or flagged approach) in >= 90%",
+              pitch_flagged / pitch_total >= 0.90, f"{pitch_flagged} of {pitch_total}")
+    if trem_total:
+        check("played-badly: tremolo flagged as unsteady in >= 50%",
+              trem_flagged / trem_total >= 0.50, f"{trem_flagged} of {trem_total}")
+
+
 def run_checks():
     a4 = midi_to_hz(69)
     c3 = midi_to_hz(48)
@@ -444,17 +569,179 @@ def run_checks():
     sig = synth_bowed(np.concatenate([track_const(-40, 200), track_glide(-40, 0, 20), track_const(0, 400)]), a4)
     segs = segment(track(sig))
     check("segment: late correction (40c) stays one note", len(segs) == 1, f"{segs}")
+
+    # Real recording: one sustained D5 (Freesound 356181, see samples/ATTRIBUTION.md).
+    # It is tuned ~10c sharp of A=440, so the grade is asserted at A=442 and only a
+    # loose range at A=440, to stay independent of where the good/bad threshold sits.
+    import os
+    sample = os.path.join(os.path.dirname(os.path.abspath(__file__)), "samples", "violin-d5.wav")
+    if os.path.exists(sample):
+        data, sr = load_wav(sample)
+        frames = track(data, sr)
+        notes = transcribe(frames)
+        check("real D5: one note, named D5", len(notes) == 1 and notes[0]["midi"] == 74,
+              f"{[midi_name(n['midi']) for n in notes]}")
+        r440 = analyze_note(frames, midi_to_hz(74))
+        check("real D5: within 15c of A=440", abs(r440.held_cents) < 15, f"held={r440.held_cents:.1f}")
+        r = analyze_note(frames, midi_to_hz(74, 442.0))
+        check("real D5 at A=442: graded good on pitch, approach and steadiness",
+              r.approach == "clean" and all(g == 0 for g in r.grades.values()),
+              f"held={r.held_cents:.1f} {r.approach} sd={r.steadiness:.1f} {r.grades}")
+        check("real D5: steady (SD < 6c)", r.steadiness < 6, f"sd={r.steadiness:.1f}")
+
+    # Real recording: G4 that starts ~60c flat and slides into pitch (Freesound 356183).
+    # The settled pitch is fine; the approach is what should be flagged. A short blip
+    # after the note (bow release) may come out as a second tiny segment, so only the
+    # first, longest note is asserted.
+    sample = os.path.join(os.path.dirname(os.path.abspath(__file__)), "samples", "violin-g4-bad-pitch.wav")
+    if os.path.exists(sample):
+        data, sr = load_wav(sample)
+        frames = track(data, sr)
+        notes = transcribe(frames)
+        check("real G4 bad pitch: first note is G4, > 2 s",
+              len(notes) >= 1 and notes[0]["midi"] == 67 and notes[0]["dur"] > 2.0,
+              f"{[(midi_name(n['midi']), round(n['dur'], 2)) for n in notes]}")
+        r = analyze_note(frames, midi_to_hz(67, 442.0))
+        check("real G4 bad pitch: starts far flat", r.start_cents is not None and r.start_cents < -40,
+              f"start={r.start_cents:.1f}")
+        check("real G4 bad pitch: flagged as scoop, approach graded bad",
+              r.approach == "scoop" and r.grades["approach"] == 2,
+              f"{r.approach} settle={r.settle_ms:.0f}ms {r.grades}")
+        check("real G4 bad pitch: settled pitch is good", r.grades["pitch"] == 0, f"held={r.held_cents:.1f}")
+
+    check_single_note_pack(check)
+    check_played_badly_pack(check)
     return ok
 
 
+# --------------------------------------------------------------------------- transcription
+
+NOTE_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
+
+
+def load_wav(path: str) -> tuple[np.ndarray, int]:
+    import wave
+    with wave.open(path) as w:
+        sr = w.getframerate()
+        width, channels = w.getsampwidth(), w.getnchannels()
+        raw = w.readframes(w.getnframes())
+    if width == 1:
+        data = (np.frombuffer(raw, dtype=np.uint8).astype(float) - 128) / 128
+    elif width == 3:   # 24-bit little-endian: sign-extend via the top byte
+        b = np.frombuffer(raw, dtype=np.uint8).reshape(-1, 3).astype(np.int32)
+        data = ((b[:, 0] | (b[:, 1] << 8) | (b[:, 2] << 16)) << 8 >> 8).astype(float) / 8388608
+    elif width in (2, 4):
+        data = np.frombuffer(raw, dtype=f"<i{width}").astype(float) / 2 ** (8 * width - 1)
+    else:
+        raise ValueError(f"unsupported sample width: {width} bytes")
+    if channels > 1:
+        data = data.reshape(-1, channels).mean(axis=1)
+    return data, sr
+
+
+def midi_name(m: int) -> str:
+    return f"{NOTE_NAMES[m % 12]}{m // 12 - 1}"
+
+
+def parse_note(name: str) -> int:
+    """'E4' -> 64, 'Bb4' -> 70, 'F#5' -> 78."""
+    letter, rest = name[0].upper(), name[1:]
+    semis = {"C": 0, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11}[letter]
+    while rest and rest[0] in "#b":
+        semis += 1 if rest[0] == "#" else -1
+        rest = rest[1:]
+    return semis + 12 * (int(rest) + 1)
+
+
+def transcribe(frames: list[Frame], p: SegParams = SegParams(), confidence: float = 0.80) -> list[dict]:
+    """Segment and report each note: onset, duration, median MIDI (float), rounded MIDI, cents."""
+    out = []
+    for s, e in segment(frames, p):
+        ms = [69 + 12 * math.log2(f.f0 / 440.0) for f in frames[s:e] if f.conf >= confidence and f.f0 > 0]
+        if not ms:
+            continue
+        m = float(np.median(ms))
+        r = round(m)
+        out.append({"t": frames[s].t, "dur": frames[e - 1].t - frames[s].t, "midi": r, "cents": (m - r) * 100})
+    return out
+
+
+def collapse_repeats(notes: list[dict]) -> list[dict]:
+    """Merge consecutive notes of the same pitch: repeated tones without a gap in the
+    bow come out of the segmenter as one note, and a score has them as several."""
+    out: list[dict] = []
+    for n in notes:
+        if out and out[-1]["midi"] == n["midi"]:
+            out[-1] = {**out[-1], "dur": n["t"] + n["dur"] - out[-1]["t"]}
+        else:
+            out.append(n)
+    return out
+
+
+def align(detected: list[int], expected: list[int]) -> list[tuple[int | None, int | None]]:
+    """Edit-distance alignment; pairs (detected, expected) with None for insert/delete."""
+    n, m = len(detected), len(expected)
+    cost = [[0] * (m + 1) for _ in range(n + 1)]
+    for i in range(1, n + 1):
+        cost[i][0] = i
+    for j in range(1, m + 1):
+        cost[0][j] = j
+    for i in range(1, n + 1):
+        for j in range(1, m + 1):
+            cost[i][j] = min(cost[i - 1][j] + 1, cost[i][j - 1] + 1,
+                             cost[i - 1][j - 1] + (detected[i - 1] != expected[j - 1]))
+    pairs, i, j = [], n, m
+    while i > 0 or j > 0:
+        if i > 0 and j > 0 and cost[i][j] == cost[i - 1][j - 1] + (detected[i - 1] != expected[j - 1]):
+            pairs.append((i - 1, j - 1)); i -= 1; j -= 1
+        elif i > 0 and cost[i][j] == cost[i - 1][j] + 1:
+            pairs.append((i - 1, None)); i -= 1
+        else:
+            pairs.append((None, j - 1)); j -= 1
+    return pairs[::-1]
+
+
+def report_notes(path: str, expect: str | None) -> None:
+    data, sr = load_wav(path)
+    notes = transcribe(track(data, sr))
+    unit = float(np.median([n["dur"] for n in notes])) if notes else 0.0
+    print(f"{len(notes)} notes, median length {unit:.2f}s")
+    for n in notes:
+        print(f"{n['t']:7.2f}s  {n['dur']:5.2f}s  {midi_name(n['midi']):<4} {n['cents']:+4.0f}c")
+    if not expect:
+        return
+    exp = [parse_note(x) for x in expect.split()]
+    exp = [m for i, m in enumerate(exp) if i == 0 or m != exp[i - 1]]
+    notes = collapse_repeats(notes)
+    det = [n["midi"] for n in notes]
+    print(f"\nafter merging repeated pitches: {len(notes)} detected, {len(exp)} expected")
+    # Compare the expected sequence against the best-matching window of the transcription
+    # (the recording usually holds more than one phrase), at the best transposition.
+    best = None
+    for shift in range(-24, 25):
+        target = [x + shift for x in exp]
+        for start in range(0, max(1, len(det) - len(exp) + 1)):
+            window = det[start:start + len(exp) + 2]
+            d = sum(1 for a, b in align(window, target) if a is None or b is None or window[a] != target[b])
+            if best is None or d < best[0]:
+                best = (d, shift, start)
+    d, shift, start = best
+    window = det[start:start + len(exp) + 2]
+    target = [x + shift for x in exp]
+    print(f"\nbest match: transposed {shift:+d} semitones, starting at note #{start} ({notes[start]['t']:.2f}s), "
+          f"{d} differences over {len(exp)} expected notes")
+    for a, b in align(window, target):
+        da = midi_name(window[a]) if a is not None else "-"
+        eb = midi_name(target[b]) if b is not None else "-"
+        print(f"  detected {da:<4} expected {eb:<4} {'' if da == eb else '<-- differs'}")
+
+
 if __name__ == "__main__":
-    if len(sys.argv) == 3:
-        import wave
-        with wave.open(sys.argv[1]) as w:
-            sr = w.getframerate()
-            data = np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16).astype(float) / 32768
-            if w.getnchannels() > 1:
-                data = data.reshape(-1, w.getnchannels()).mean(axis=1)
+    if len(sys.argv) >= 3 and sys.argv[1] == "--notes":
+        expect = sys.argv[sys.argv.index("--expect") + 1] if "--expect" in sys.argv else None
+        report_notes(sys.argv[2], expect)
+    elif len(sys.argv) == 3:
+        data, sr = load_wav(sys.argv[1])
         frames = track(data, sr)
         print(analyze_note(frames, midi_to_hz(float(sys.argv[2]))))
     else:
