@@ -146,7 +146,7 @@ public enum NoteAnalyzer {
 
             r = NoteResult(heldCents: held, startCents: startCents, settleMs: settleMs, approach: approach,
                            wrongPlateauCents: wrong, driftCents: drift,
-                           steadinessCents: steadiness(Array(c[i0...]), th))
+                           steadinessCents: steadiness(Array(c[i0..<i1]), th))
         }
 
         r.voicedMs = voicedMs

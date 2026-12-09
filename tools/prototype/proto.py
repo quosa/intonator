@@ -220,7 +220,9 @@ def _fit_slope(t: np.ndarray, c: np.ndarray) -> float:
 
 
 def _steadiness(c: np.ndarray, th: "Thresholds") -> float:
-    """SD (cents) of a settled pitch track, ignoring tracker glitches far from the note's pitch."""
+    """SD (cents) of a settled pitch track, ignoring tracker glitches far from the note's pitch.
+    Measured over the settled plateau only: a pitch droop at the bow release is reported as drift,
+    not counted as wobble (128 of 1020 good scale notes were graded unsteady because of it)."""
     keep = c[np.abs(c - np.median(c)) <= th.steady_outlier]
     return float(np.std(keep if len(keep) >= 3 else c))
 
@@ -283,7 +285,7 @@ def analyze_note(frames: list[Frame], target_hz: float, th: Thresholds = Thresho
             drift = float(np.median(tail) - held)
         r = NoteResult(held_cents=held, start_cents=start_cents, settle_ms=float(settle_ms),
                        approach=approach, wrong_plateau_cents=wrong, drift_cents=drift,
-                       steadiness=_steadiness(c[i0:], th))
+                       steadiness=_steadiness(c[i0:i1], th))
     r.grades = {
         "pitch": _grade(r.held_cents, th.pitch_good, th.pitch_bad),
         "approach": 0 if r.approach in ("clean", "unsteady") else _grade(r.settle_ms, th.clean_ms, th.audible_ms),
