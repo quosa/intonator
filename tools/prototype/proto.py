@@ -849,6 +849,22 @@ def load_wav(path: str) -> tuple[np.ndarray, int]:
     return data, sr
 
 
+def load_frames(path: str) -> list[Frame]:
+    """Pitch frames of a recording, cached in dist/.frames (gitignored): tracking a minute of audio in
+    Python takes a while, and the tools (--notes, follow.py, plot_track.py) all start from the same frames."""
+    import os
+    import pickle
+    folder = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dist", ".frames")
+    cache = os.path.join(folder, f"{os.path.basename(path)}.{os.path.getsize(path)}.pkl")
+    if os.path.exists(cache) and os.path.getmtime(cache) > os.path.getmtime(path):
+        return [Frame(*t) for t in pickle.load(open(cache, "rb"))]
+    data, sr = load_wav(path)
+    frames = track(data, sr)
+    os.makedirs(folder, exist_ok=True)
+    pickle.dump([(f.t, f.f0, f.conf, f.rms) for f in frames], open(cache, "wb"))
+    return frames
+
+
 def midi_name(m: int) -> str:
     return f"{NOTE_NAMES[m % 12]}{m // 12 - 1}"
 
@@ -912,8 +928,7 @@ def align(detected: list[int], expected: list[int]) -> list[tuple[int | None, in
 
 
 def report_notes(path: str, expect: str | None) -> None:
-    data, sr = load_wav(path)
-    notes = transcribe(track(data, sr))
+    notes = transcribe(load_frames(path))
     unit = float(np.median([n["dur"] for n in notes])) if notes else 0.0
     print(f"{len(notes)} notes, median length {unit:.2f}s")
     for n in notes:

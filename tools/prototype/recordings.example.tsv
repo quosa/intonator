@@ -1,0 +1,9 @@
+# Manifest for score_recordings.py. Copy to dist/recordings.tsv (gitignored) and list your own recordings.
+# Tab separated: path, expected notes, options. Recordings of the children stay out of the repo.
+#   expected: notes ("D4 D4 E4 D4 G4 F#4"), or "scale C3" / "scale D3 minor" (one octave up and back down)
+#   options:  partial = the take stops before the end of the expected notes
+~/Downloads/viola scale 1.m4a	scale C3
+~/Downloads/viola scale 2.m4a	scale C3
+~/Downloads/viola short take.m4a	scale C3	partial
+~/Downloads/happy birthday.m4a	D4 D4 E4 D4 G4 F#4 D4 D4 E4 D4 A4 G4
+~/Downloads/open C string.m4a	C3

@@ -49,3 +49,4 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
       - run: python -I tools/prototype/proto.py
+      - run: python -I tools/prototype/test_follow.py

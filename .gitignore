@@ -79,3 +79,11 @@ tools/prototype/dist/
 
 # Your own signing team for local builds (see App/Signing.local.xcconfig.example)
 App/Signing.local.xcconfig
+
+# Loose recordings, plots and pitch caches in the prototype folder: the repo is public and must not get
+# recordings of the children (samples/ and dist/ have their own rules above)
+tools/prototype/*.wav
+tools/prototype/*.m4a
+tools/prototype/*.png
+tools/prototype/*.pkl
+tools/prototype/__pycache__/
