@@ -37,9 +37,9 @@ public final class AlignmentFollower: ScoreFollower {
     public let alignmentParameters: AlignmentParameters
     public private(set) var currentIndex = 0
 
+    /// What was last reported for a note: the voice it was for (by where it sits in time), or "skipped".
     private enum Emitted: Equatable {
-        case graded(start: Int, end: Int)
-        case wrong(start: Int, end: Int)
+        case voice(t0: Double, t1: Double)
         case skipped
     }
 
@@ -102,13 +102,11 @@ public final class AlignmentFollower: ScoreFollower {
             if let vi = voiceOf[j] {
                 let voice = voices[vi]
                 guard final || voice.endFrame <= frames.count - settleFrames else { continue }   // still sounding
-                let (event, wrong) = result(for: j, voice: voice)
-                let state: Emitted = wrong ? .wrong(start: voice.startFrame, end: voice.endFrame)
-                                           : .graded(start: voice.startFrame, end: voice.endFrame)
-                if emitted[j] != state {
-                    emitted[j] = state
-                    events.append(event)
-                }
+                // The same voice keeps its identity while its edges shift by a frame or two as the stream grows (the
+                // loudness statistics change), so a note is reported once per voice, not once per update.
+                if case let .voice(t0, t1)? = emitted[j], Self.sameSound(t0, t1, voice.t0, voice.t1) { continue }
+                emitted[j] = .voice(t0: voice.t0, t1: voice.t1)
+                events.append(result(for: j, voice: voice).0)
             } else if emitted[j] != .skipped {
                 emitted[j] = .skipped
                 events.append(.skipped(noteIndex: j))
@@ -119,6 +117,12 @@ public final class AlignmentFollower: ScoreFollower {
             events.append(.finished)
         }
         return events
+    }
+
+    /// Two voices are the same sound when they overlap by at least half of the shorter one.
+    static func sameSound(_ a0: Double, _ a1: Double, _ b0: Double, _ b1: Double) -> Bool {
+        let overlap = min(a1, b1) - max(a0, b0)
+        return overlap > 0 && overlap >= 0.5 * min(a1 - a0, b1 - b0)
     }
 
     /// The event for a note and its voice, and whether it is a wrong note.

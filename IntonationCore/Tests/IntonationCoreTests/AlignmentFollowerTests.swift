@@ -139,6 +139,19 @@ final class AlignmentFollowerTests: XCTestCase {
         XCTAssertFalse(events.contains(.finished))
     }
 
+    /// Steady playing is reported once per note, not again each time the stream grows and the voice edges move.
+    func testEachNoteIsReportedOnce() {
+        let scale = [48, 50, 52, 53, 55, 57, 59, 60]
+        let events = run(scale, synth.silence(ms: 300) + scale.flatMap { play($0, ms: 600) })
+        let reported = events.compactMap { e -> Int? in
+            switch e {
+            case .graded(let i, _), .wrongPitch(let i, _): return i
+            default: return nil
+            }
+        }
+        XCTAssertEqual(reported.sorted(), Array(0..<8), "\(reported)")
+    }
+
     func testSilenceDoesNothing() {
         XCTAssertTrue(run([48, 50], synth.silence(ms: 2000)).isEmpty)
     }
