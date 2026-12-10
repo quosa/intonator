@@ -31,6 +31,7 @@ CI:
 
 - Test analysis behaviour with synthetic signals from `ToneSynth` (known pitch tracks: glides, plateaus, wobble, scratch). Add a test for every behaviour change.
 - When changing an analysis algorithm or threshold, change `proto.py` to match and keep both test suites passing.
+- The voice finder and aligner (`Voices.swift`, `VoiceAligner.swift`) are ports of `tools/prototype/follow.py`. Change them together, keep `test_follow.py` and `ParityTests` passing, and regenerate the parity fixtures with `tools/prototype/make_parity_fixtures.py`. `score_recordings.py` measures a change on recordings (the children's stay out of the repo).
 - Thresholds live in `GradingThresholds` / `SegmenterParameters` / `WaitModeFollower.Parameters`; they are meant to be user-tunable, so don't hard-code them elsewhere.
 - Don't commit recordings or photos of the children or their sheet music. The repo is public.
 - No attribution lines in commit messages or PR descriptions: no "Generated with Claude Code", `Co-Authored-By` or `Claude-Session` trailers.

@@ -1,14 +1,18 @@
 import AVFoundation
 import IntonationCore
 
-/// Microphone → pitch tracker → score follower (plow-through by default, wait mode kept). Analysis runs on a background queue;
+/// Microphone → pitch tracker → score follower (alignment by default; the greedy plow-through and wait mode kept). Analysis runs on a background queue;
 /// callbacks arrive on the main actor.
 /// How the app follows the player through a piece.
 enum FollowMode: String {
-    /// Any note moves on to the next one; wrong and skipped notes are marked. For beginners.
+    /// Any sound moves on to the next note, and what was played is aligned to the score afterwards, so one
+    /// stray sound cannot shift the notes after it. For beginners; the default.
+    case alignment
+    /// The first plow-through: each sound is matched to the next expected note on its own. Kept; launch with
+    /// the `-greedyPlow` argument, or set the `followMode` default to `plowThrough`.
     case plowThrough
-    /// The strict mode: waits for the expected note. Kept; switch with the `-waitMode` launch
-    /// argument or by setting the `followMode` default to `wait`.
+    /// The strict mode: waits for the expected note. Kept; launch with `-waitMode` or set the `followMode`
+    /// default to `wait`.
     case wait
 }
 
@@ -38,7 +42,7 @@ final class AudioListener {
         }
     }
 
-    func start(notes: [ExpectedNote], tuning: Tuning, mode: FollowMode = .plowThrough,
+    func start(notes: [ExpectedNote], tuning: Tuning, mode: FollowMode = .alignment,
                thresholds: GradingThresholds = GradingThresholds()) throws {
         let session = AVAudioSession.sharedInstance()
         // .measurement turns off automatic gain control and noise suppression.
@@ -54,6 +58,8 @@ final class AudioListener {
         let hop = Double(config.hopSize) / sampleRate
         let follower: any ScoreFollower
         switch mode {
+        case .alignment:
+            follower = AlignmentFollower(notes: notes, tuning: tuning, thresholds: thresholds, hopSeconds: hop)
         case .plowThrough:
             follower = PlowThroughFollower(notes: notes, tuning: tuning, thresholds: thresholds, hopSeconds: hop)
         case .wait:

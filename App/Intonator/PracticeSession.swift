@@ -100,8 +100,13 @@ final class PracticeSession: ObservableObject {
         // Launch arguments used by CI screenshots: -demo [-viola] [-names]
         let args = ProcessInfo.processInfo.arguments
         isDemo = args.contains("-demo")
-        followMode = args.contains("-waitMode") || defaults.string(forKey: "followMode") == FollowMode.wait.rawValue
-            ? .wait : .plowThrough
+        if args.contains("-waitMode") {
+            followMode = .wait
+        } else if args.contains("-greedyPlow") {
+            followMode = .plowThrough
+        } else {
+            followMode = defaults.string(forKey: "followMode").flatMap(FollowMode.init(rawValue:)) ?? .alignment
+        }
         if args.contains("-viola") { instrument = .viola }
         if args.contains("-names") { nameDisplay = .finnish }
 
