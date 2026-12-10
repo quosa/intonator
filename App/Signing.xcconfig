@@ -1,0 +1,5 @@
+// Included by the generated project (see configFiles in project.yml).
+// Your own signing settings go in Signing.local.xcconfig, which is not committed:
+//   cp Signing.local.xcconfig.example Signing.local.xcconfig   and put your Team ID in it.
+// CI passes DEVELOPMENT_TEAM on the command line, which wins over this file.
+#include? "Signing.local.xcconfig"

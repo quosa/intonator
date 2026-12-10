@@ -5,12 +5,18 @@ options:
     iOS: "17.0"
   createIntermediateGroups: true
 
+# Signing.xcconfig optionally includes Signing.local.xcconfig (gitignored), where you put your own
+# DEVELOPMENT_TEAM, so it survives regenerating the project. See Signing.local.xcconfig.example.
+configFiles:
+  Debug: Signing.xcconfig
+  Release: Signing.xcconfig
+
 settings:
   base:
     SWIFT_VERSION: "5.0"
     MARKETING_VERSION: "0.1.0"
     CURRENT_PROJECT_VERSION: "1"
-    # DEVELOPMENT_TEAM is passed by CI (APPLE_TEAM_ID repo variable); locally, pick your team in Xcode.
+    # DEVELOPMENT_TEAM is passed by CI (APPLE_TEAM_ID repo variable); locally it comes from Signing.local.xcconfig.
 
 packages:
   IntonationCore:

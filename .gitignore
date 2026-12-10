@@ -76,3 +76,6 @@ tools/prototype/samples/*
 !tools/prototype/samples/ATTRIBUTION.md
 !tools/prototype/samples/README.md
 tools/prototype/dist/
+
+# Your own signing team for local builds (see App/Signing.local.xcconfig.example)
+App/Signing.local.xcconfig
