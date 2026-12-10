@@ -96,6 +96,34 @@ final class PlowThroughFollowerTests: XCTestCase {
         XCTAssertEqual(events.last, .finished)
     }
 
+    /// An E played 57 cents sharp (still settling after the bow starts) is a sharp E, not a flat F
+    /// with the E skipped. Seen on a real recording, where the cursor jumped two notes.
+    func testSharpNoteIsNotTakenForTheNextNote() {
+        var s = play(52, cents: 57)
+        s += play(53)
+        let events = run(notes([52, 53]), s)
+        XCTAssertTrue(skipped(events).isEmpty, "\(events)")
+        XCTAssertEqual(advances(events), [1, 2])
+        let g = graded(events)
+        XCTAssertEqual(g[0]?.heldCents ?? .nan, 57, accuracy: 4)
+        XCTAssertEqual(g[0]?.pitchGrade, .wayOff)
+        XCTAssertEqual(g[1]?.overall, .good)
+    }
+
+    func testFlatNoteIsNotTakenForThePreviousNoteEither() {
+        let events = run(notes([53, 54]), play(53, cents: -57) + play(54))
+        XCTAssertTrue(skipped(events).isEmpty && wrongPitches(events).isEmpty, "\(events)")
+        XCTAssertEqual(graded(events)[0]?.heldCents ?? .nan, -57, accuracy: 4)
+    }
+
+    /// ... but a D 92 cents sharp, nearly D#, is still a wrong note.
+    func testVerySharpNoteIsStillWrong() {
+        let events = run(notes([50, 52]), play(50, cents: 92) + play(52))
+        XCTAssertEqual(wrongPitches(events).first?.0, 0)
+        XCTAssertEqual(wrongPitches(events).first?.1 ?? .nan, 50.92, accuracy: 0.1)
+        XCTAssertTrue(skipped(events).isEmpty)
+    }
+
     /// Scratch and a pitch sweep before the string speaks (seen on a viola's open D) are not notes.
     func testAttackFragmentsAreIgnored() {
         var s = play(Midi.b4, ms: 130, pause: 25)

@@ -100,9 +100,9 @@ The cursor waits on the next expected note. A detected stable pitch within ±50�
 ### Plow-through mode (pitch only, the app's default for beginners)
 Added after a first session with a viola beginner who could not find the target note and got stuck: wait mode only makes someone who cannot find the note stop. Here **any note moves the cursor on**, and the notes are marked afterwards. Re-running the piece is the way to try again; there is no timeout or skip button. Wait mode stays in the code (`WaitModeFollower`; launch the app with `-waitMode`, or set the `followMode` default to `wait`).
 
-- A pitch held ≥ 200 ms (`acceptMs`) within ±50¢ of the expected note is graded as in wait mode.
+- A pitch held ≥ 200 ms (`acceptMs`) within ±70¢ of the expected note (`cursorCents`) is graded as in wait mode. The window is wider than wait mode's ±50¢ because neighbouring scale notes are only 100¢ apart: an E played 57¢ sharp is a sharp E, not a flat F with the E skipped.
 - A different pitch: the expected note is marked **wrong** ("!" with two arrows for too high or too low) and the cursor moves on.
-- A pitch that fits one of the next two notes better: the notes in between are **skipped** (grey), and the matched note is graded.
+- A pitch further than that from the expected note but within ±50¢ of one of the next two: the notes in between are **skipped** (grey), and the matched note is graded.
 - Ignored as noise: sounds shorter than `acceptMs` or not steady (bow scratch at the attack, the pitch sweep before an open string speaks); a quieter octave, twelfth or double octave of the previous note starting within 800 ms of it (the tracker's ghost of a decaying low string); a repeat of the previous pitch within 600 ms when the score does not ask for it (a bow change in a long note).
 - Two strings sounding together (a double stop) is meant to be marked "2" as an unwanted noise. The mark exists; detection is still to do.
 

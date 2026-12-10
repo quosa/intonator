@@ -14,8 +14,12 @@ import Foundation
 ///   the previous pitch (a bow change within a long note).
 public final class PlowThroughFollower: ScoreFollower {
     public struct Parameters: Equatable, Sendable {
-        /// A pitch within this many cents of a target counts as that note.
+        /// A pitch within this many cents of a note ahead of the cursor counts as that note (a skip).
         public var acceptCents: Double = 50
+        /// The expected note gets a wider window. Neighbouring notes of a scale are only 100 cents apart,
+        /// so an E played 57 cents sharp must not be taken for a flat F with the E skipped; it is a
+        /// sharp E, graded as such. Further away than this the pitch is a wrong note, or a skip.
+        public var cursorCents: Double = 70
         /// A sound must hold a steady pitch this long to count as a note at all. Shorter ones are
         /// bow scratch or release thumps.
         public var acceptMs: Double = 200
@@ -110,10 +114,13 @@ public final class PlowThroughFollower: ScoreFollower {
         var best = Double.infinity
         for k in 0...parameters.lookahead where currentIndex + k < notes.count {
             let cents = abs(played - Double(notes[currentIndex + k].midi)) * 100
-            if cents <= parameters.acceptCents && cents < best - 1e-9 {
+            if k == 0 && cents <= parameters.cursorCents {
+                match = currentIndex                // the expected note, however sharp or flat, wins
+                break
+            }
+            if k > 0 && cents <= parameters.acceptCents && cents < best - 1e-9 {
                 match = currentIndex + k
                 best = cents
-                if k == 0 { break }                // the expected note wins a tie
             }
         }
         if let m = match {
