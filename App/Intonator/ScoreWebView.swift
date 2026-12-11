@@ -77,11 +77,10 @@ struct ScoreWebView: UIViewRepresentable {
             <style>
             html, body { margin: 0; padding: 0; background: #fff; -webkit-user-select: none; -webkit-touch-callout: none; }
             #score svg { width: 100%; height: auto; display: block; }
-            g.note.g0 { fill: #1D9E75; color: #1D9E75; }
-            g.note.g1 { fill: #BA7517; color: #BA7517; }
-            g.note.g2 { fill: #D85A30; color: #D85A30; }
-            g.note.gx { fill: #9a9a96; color: #9a9a96; }
-            g.note.cur { fill: #378ADD; color: #378ADD; }
+            g.note.g0 { fill: \(GradePalette.goodHex); color: \(GradePalette.goodHex); }
+            g.note.g1 { fill: \(GradePalette.bitOffHex); color: \(GradePalette.bitOffHex); }
+            g.note.g2 { fill: \(GradePalette.lotOffHex); color: \(GradePalette.lotOffHex); }
+            g.note.gx { fill: \(GradePalette.skippedHex); color: \(GradePalette.skippedHex); }
             </style>
             </head><body>
             <div id="score">\(pages.joined(separator: "\n"))</div>
@@ -92,7 +91,7 @@ struct ScoreWebView: UIViewRepresentable {
 
         static let script = """
         const NS = 'http://www.w3.org/2000/svg';
-        const COLORS = ['#1D9E75', '#BA7517', '#D85A30'];
+        const COLORS = ['\(GradePalette.goodHex)', '\(GradePalette.bitOffHex)', '\(GradePalette.lotOffHex)'];
         function el(tag, attrs) {
           const e = document.createElementNS(NS, tag);
           for (const k in attrs) e.setAttribute(k, attrs[k]);
@@ -163,12 +162,20 @@ struct ScoreWebView: UIViewRepresentable {
           t.textContent = text;
           g.parent.appendChild(t);
         }
+        // The note to play next: a light grey highlight behind the note, not a colour, so it cannot be mistaken for a grade.
+        function halo(g, note) {
+          const pad = g.w * 0.75;
+          g.parent.insertBefore(el('rect', {
+            x: g.hb.x - pad, y: g.hb.y - pad, width: g.hb.width + 2 * pad, height: g.hb.height + 2 * pad, rx: pad,
+            fill: '\(GradePalette.cursorFillHex)', stroke: '\(GradePalette.cursorStrokeHex)', 'stroke-width': g.w * 0.12
+          }), note);
+        }
         function applyState(state, scroll) {
           document.querySelectorAll('.imark').forEach(e => e.remove());
-          document.querySelectorAll('g.note').forEach(n => n.classList.remove('g0', 'g1', 'g2', 'gx', 'cur'));
+          document.querySelectorAll('g.note').forEach(n => n.classList.remove('g0', 'g1', 'g2', 'gx'));
           const marks = state.marks || {}, names = state.names || {};
           const geo = {};
-          for (const id of new Set([...Object.keys(marks), ...Object.keys(names)])) {
+          for (const id of new Set([...Object.keys(marks), ...Object.keys(names), ...(state.current ? [state.current] : [])])) {
             const note = document.getElementById(id);
             if (note) geo[id] = geometry(note);
           }
@@ -186,7 +193,7 @@ struct ScoreWebView: UIViewRepresentable {
           if (state.current) {
             const note = document.getElementById(state.current);
             if (note) {
-              note.classList.add('cur');
+              if (geo[state.current]) halo(geo[state.current], note);
               if (scroll) note.scrollIntoView({ block: 'center', behavior: 'smooth' });
             }
           }

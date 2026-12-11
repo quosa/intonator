@@ -172,9 +172,9 @@ struct TunerMeter: View {
 struct Legend: View {
     var body: some View {
         HStack(spacing: 12) {
-            item(Color(red: 0.11, green: 0.62, blue: 0.46), "in tune")
-            item(Color(red: 0.73, green: 0.46, blue: 0.09), "a bit off")
-            item(Color(red: 0.85, green: 0.35, blue: 0.19), "a lot off")
+            item(GradePalette.good, "in tune")
+            item(GradePalette.bitOff, "a bit off")
+            item(GradePalette.lotOff, "a lot off")
         }
         .font(.caption)
         .foregroundStyle(.secondary)
