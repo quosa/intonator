@@ -12,6 +12,7 @@ expected note lets one stray sound derail the rest, so instead:
 
     python3 tools/prototype/follow.py take.wav "C3 D3 E3 ..." [--partial]     # --partial: the take stops before the end
     python3 tools/prototype/follow.py take.wav --scale C3 [minor]            # a one-octave scale up and down
+    python3 tools/prototype/follow.py take.wav --scale G3 --standard         # grade with the standard, not the beginner preset
 
 Keep recordings of the children out of the repo.
 """
@@ -277,35 +278,188 @@ def align(voices: list[Voice], expected: list[int], a: AlignParams = AlignParams
     return path[::-1]
 
 
+# --------------------------------------------------------------------------- grading (what the app shows)
+
+WRONG_CENTS = 100.0        # AlignmentFollower.Parameters.wrongCents: a semitone or more off is a wrong note ("!")
+
+
+@dataclass
+class NoteGrade:
+    """What the app shows for one expected note: the same marks as PracticeSession's NoteMark."""
+    index: int
+    target: int
+    kind: str                                  # graded | wrong | skipped | unplayed
+    voice: Voice | None = None
+    voice_index: int = -1
+    result: proto.NoteResult | None = None     # for graded
+    played: float | None = None                # for wrong: the pitch that was played (fractional midi)
+    colour: int = -1                           # 0 green, 1 amber, 2 red, -1 grey (skipped, unplayed, not heard)
+    pitch_dir: int = 0                         # +1 sharp, -1 flat
+    pitch_level: int = 0                       # arrows: 0, 1 or 2
+    scoop_from: int = 0                        # -1 slid in from below, +1 from above
+    wrong: bool = False
+
+
+def analysis_frames(v: Voice, target: int, pitch: float | None, th: proto.Thresholds) -> list[proto.Frame]:
+    """The frames of a voice as the note analyzer sees them (AlignmentFollower.framesForAnalysis): octave flips
+    folded into the target's octave, frames of any other pitch in the voice left out."""
+    if pitch is None:
+        return list(v.frames)
+    wanted = pitch - 12 * round((pitch - target) / 12)
+    min_conf = 0.5 if v.weak else th.confidence
+    out = []
+    for f in v.frames:
+        if f.f0 <= 0 or f.conf < min_conf:
+            out.append(proto.Frame(f.t, f.f0, 0.0, f.rms))
+            continue
+        m = 69 + 12 * math.log2(f.f0 / 440)
+        folded = m - 12 * round((m - target) / 12)
+        if abs(folded - wanted) <= 0.7:
+            out.append(proto.Frame(f.t, proto.midi_to_hz(folded), max(f.conf, th.confidence) if v.weak else f.conf, f.rms))
+        else:
+            out.append(proto.Frame(f.t, f.f0, 0.0, f.rms))
+    return out
+
+
+def grade_alignment(voices: list[Voice], expected: list[int], path, th: proto.Thresholds,
+                    final: bool = True) -> list[NoteGrade]:
+    """Per expected note, what the app would show after the run (the alignment with a free end). Notes after the
+    last one that has a voice are 'unplayed'; a note the player moved past without a voice is 'skipped'."""
+    voice_of = {j: i for i, j in path if i is not None and j is not None}
+    last = max(voice_of, default=-1)
+    grades = []
+    for j, target in enumerate(expected):
+        g = NoteGrade(j, target, "unplayed")
+        if j in voice_of:
+            v = voices[voice_of[j]]
+            g.voice, g.voice_index = v, voice_of[j]
+            pitch = best_pitch(v, target)[0] if v.midi is not None else None
+            cents = fold_cents(pitch, target)[0] if pitch is not None else None
+            if cents is not None and abs(cents) >= WRONG_CENTS:
+                g.kind, g.wrong, g.played = "wrong", True, target + cents / 100
+                g.colour, g.pitch_level, g.pitch_dir = 2, 2, 1 if cents > 0 else -1
+            else:
+                r = proto.analyze_note(analysis_frames(v, target, pitch, th), proto.midi_to_hz(target), th)
+                g.kind, g.result = "graded", r
+                if r.held_cents is not None:
+                    g.colour = max(r.grades.values())
+                    g.pitch_level = r.grades["pitch"]
+                    g.pitch_dir = 0 if g.pitch_level == 0 else (1 if r.held_cents > 0 else -1)
+                    if r.approach in ("scoop", "lateCorrection") and r.grades["approach"] > 0:
+                        start = r.wrong_plateau_cents if r.wrong_plateau_cents is not None else \
+                            (r.start_cents if r.start_cents is not None else r.held_cents)
+                        g.scoop_from = 1 if start > r.held_cents else -1
+        elif j < last:
+            g.kind = "skipped"
+        grades.append(g)
+    return grades
+
+
+def summary(grades: list[NoteGrade]) -> str:
+    """The line the app shows when the run is done (PracticeSession.makeSummary)."""
+    graded = [g.result for g in grades if g.kind == "graded" and g.result is not None]
+    clean = sum(1 for r in graded if max(r.grades.values()) == 0 and r.held_cents is not None)
+    in_tune = sum(1 for r in graded if r.held_cents is not None and r.grades["pitch"] == 0)
+    return f"Done! {clean} of {len(grades)} notes clean, {in_tune} in tune."
+
+
+def describe(g: NoteGrade) -> str:
+    """The feedback line the app shows for a note (PracticeSession.describe / the wrong-note message)."""
+    name = proto.midi_name(g.target)
+    if g.kind == "wrong":
+        return f"played {proto.midi_name(round(g.played))}, wanted {name}: too {'high' if g.pitch_dir > 0 else 'low'}"
+    if g.kind == "skipped":
+        return "skipped"
+    if g.kind == "unplayed":
+        return "not reached"
+    r = g.result
+    if r.held_cents is None:
+        return "couldn't hear it clearly"
+    cents = round(r.held_cents)
+    sign = "+" if cents >= 0 else ""
+    word = {0: "in tune", 1: "a bit " + ("sharp" if r.held_cents > 0 else "flat"), 2: "sharp" if r.held_cents > 0 else "flat"}[r.grades["pitch"]]
+    text = f"{word} ({sign}{cents}c)"
+    if r.approach == "scoop" and r.grades["approach"] > 0:
+        start = round(r.start_cents if r.start_cents is not None else r.held_cents)
+        text += f", slid in from {'above' if start > 0 else 'below'} ({round(r.settle_ms)} ms)"
+    elif r.approach == "lateCorrection" and r.grades["approach"] > 0:
+        text += f", found it late (started {round(r.wrong_plateau_cents or 0)}c off)"
+    elif r.approach == "unsteady":
+        text += ", wobbly"
+    if r.drift_cents is not None:
+        text += f", then drifted {'up' if r.drift_cents > 0 else 'down'}"
+    return text
+
+
+def driver(g: NoteGrade) -> str:
+    """What makes the colour of a note (the colour is the worst of pitch, approach and steadiness)."""
+    if g.kind == "wrong":
+        return "wrong note"
+    if g.kind != "graded" or g.result is None or g.result.held_cents is None:
+        return ""
+    r = g.result
+    worst = max(r.grades.values())
+    if worst == 0:
+        return ""
+    names = [n for n in ("pitch", "approach", "steadiness") if r.grades[n] == worst]
+    return " + ".join(names)
+
+
+DOT = {0: "🟢", 1: "🟡", 2: "🔴", -1: "⚪"}
+
+
+def cell(g: NoteGrade) -> str:
+    """One note as the app draws it: colour, arrows for too high / low, a hook for a slide in, '!' for a wrong note."""
+    name = proto.midi_name(g.target)[:-1] if g.target else "?"
+    marks = ("▲" if g.pitch_dir > 0 else "▼") * g.pitch_level if g.pitch_level else ""
+    hook = {-1: "↗", 1: "↘", 0: ""}[g.scoop_from]
+    return f"{name:<2}{DOT[g.colour]}{'!' if g.wrong else ''}{marks}{hook}"
+
+
 # --------------------------------------------------------------------------- report
 
-def report(wav: str, expected_names: str, partial: bool = False) -> None:
+def report(wav: str, expected_names: str, partial: bool = False, thresholds: proto.Thresholds | None = None,
+           per_bar: int = 4) -> None:
+    """What the app would show for this recording: the notes as drawn (colours, arrows, hooks), the line it ends with,
+    then each note's numbers, then how the sounds were matched. Graded like the app (beginner thresholds)."""
+    th = thresholds or proto.Thresholds.beginner()
     frames = proto.load_frames(wav)
     voices = find_voices(frames)
     exp = [proto.parse_note(x) for x in expected_names.split()]
-    path = align(voices, exp, free_end=partial)
-    print(f"{len(voices)} voices for {len(exp)} expected notes")
-    rows = {j: i for i, j in path if j is not None and i is not None}
-    skipped = [j for i, j in path if i is None]
-    extras = [i for i, j in path if j is None]
-    for j, m in enumerate(exp):
-        if j in rows:
-            v = voices[rows[j]]
-            if v.midi is None:
-                print(f"  {j:2d} {proto.midi_name(m):4} {v.t0:5.2f}s {v.dur:4.2f}s  unclear pitch")
-            else:
-                pitch, second = best_pitch(v, m)
-                c, o = fold_cents(pitch, m)
-                flags = ("weak " if v.weak else "") + ("2nd pitch " if second else "") + (f"octave {o:+d} " if o else "") \
-                    + (f"flips {v.octave_flips:.0%}" if v.octave_flips > 0.1 else "")
-                print(f"  {j:2d} {proto.midi_name(m):4} {v.t0:5.2f}s {v.dur:4.2f}s  {c:+4.0f}c  {flags}")
+    path = align(voices, exp, free_end=True)
+    grades = grade_alignment(voices, exp, path, th)
+
+    print(f"== what the app shows ({'beginner' if th.clean_ms > 100 else 'standard'} grading; "
+          f"🟢 in tune and clean, 🟡 a bit off, 🔴 a lot off, ▲▼ too high / low, ↗↘ slid in from below / above, ! wrong note, ⚪ skipped)")
+    for bar in range(0, len(grades), per_bar):
+        print(f"  bar {bar // per_bar + 1}:  " + "   ".join(f"{cell(g):<9}" for g in grades[bar:bar + per_bar]))
+    print("  " + summary(grades))
+    print()
+    print("== note by note")
+    print("   #  note    at     held  pitch   approach                       steadiness       colour  comes from          what the app says")
+    for g in grades:
+        name = proto.midi_name(g.target)
+        if g.kind == "graded" and g.result is not None and g.result.held_cents is not None:
+            r, v = g.result, g.voice
+            appr = r.approach + (f" {r.settle_ms:.0f}ms (start {r.start_cents:+.0f}c)" if r.approach in ("scoop", "lateCorrection") else "")
+            flags = " ".join(x for x in ("weak" if v.weak else "", "octave" if v.octave_flips > 0.1 else "") if x)
+            print(f"  {g.index + 1:2d}  {name:4} {v.t0:6.2f}s {r.held_cents:+5.0f}c  {['good', 'bit off', 'way off'][r.grades['pitch']]:7} "
+                  f"{appr:30} {r.steadiness:4.1f}c {['good', 'bit off', 'way off'][r.grades['steadiness']]:7}   {DOT[g.colour]}    "
+                  f"{driver(g):18}  {describe(g)}{'  [' + flags + ']' if flags else ''}")
+        elif g.kind == "wrong":
+            print(f"  {g.index + 1:2d}  {name:4} {g.voice.t0:6.2f}s {'':7} {'':7} {'':30} {'':5} {'':7}   {DOT[2]}    {driver(g):18}  {describe(g)}")
         else:
-            print(f"  {j:2d} {proto.midi_name(m):4} -- skipped")
+            print(f"  {g.index + 1:2d}  {name:4} {'':7} {'':7} {'':7} {'':30} {'':5} {'':7}   {DOT[-1]}    {'':18}  {describe(g)}")
+    print()
+    matched = sum(1 for g in grades if g.voice is not None)
+    skipped = sum(1 for g in grades if g.kind == "skipped")
+    extras = [i for i, j in path if j is None]
+    print(f"== how the sounds were matched: {len(voices)} voices for {len(exp)} expected notes; matched {matched}, "
+          f"skipped {skipped}, extra sounds {len(extras)}")
     for i in extras:
         v = voices[i]
         names = "/".join(proto.midi_name(round(m)) for m, _ in v.cands) or "?"
-        print(f"  extra voice {v.t0:5.2f}s {v.dur:4.2f}s {names}")
-    print(f"matched {len(rows)}, skipped {len(skipped)}, extra voices {len(extras)}")
+        print(f"   extra sound at {v.t0:5.2f}s, {v.dur:4.2f}s long ({names}): not a note, ignored")
 
 
 def scale_names(tonic: str, mode: str = "major") -> str:
@@ -323,4 +477,5 @@ if __name__ == "__main__":
         expected = scale_names(args[1], args[2] if len(args) > 2 else "major")
     else:
         wav, expected = args[0], args[1]
-    report(wav, expected, partial="--partial" in sys.argv)
+    report(wav, expected, partial="--partial" in sys.argv,
+           thresholds=proto.Thresholds() if "--standard" in sys.argv else None)

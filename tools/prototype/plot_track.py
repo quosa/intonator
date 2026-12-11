@@ -34,7 +34,9 @@ def main() -> None:
     ap.add_argument("--spectrogram", action="store_true", help="add a spectrogram panel (to see two strings sounding)")
     ap.add_argument("--ref", type=float, default=440.0, help="reference A in Hz")
     ap.add_argument("--voices", action="store_true",
-                    help="shade the sounds follow.py found (green = matched to an expected note, grey = extra); needs --expect")
+                    help="shade the sounds follow.py found, in the colour the app would give the note (green / amber / red, grey = "
+                         "extra or skipped), with its marks: ! wrong, up / down arrows too high / low, a hook for a slide in; needs --expect")
+    ap.add_argument("--standard", action="store_true", help="grade with the standard thresholds instead of the beginner preset")
     args = ap.parse_args()
     if args.scale:
         import follow
@@ -80,15 +82,23 @@ def main() -> None:
             end = next_start - 0.02
             boxes.append((m, max(prev_end + 0.02, end - typical), end, False, "not found"))
 
-    voice_bands: list[tuple[float, float, str, bool]] = []         # from, to, label, matched
+    voice_bands: list[tuple[float, float, str, str]] = []          # from, to, label, colour
     if args.voices and args.expect:
         import follow
         voices = follow.find_voices(frames)
-        path = follow.align(voices, [proto.parse_note(x) for x in args.expect.split()])
-        names = args.expect.split()
-        matched = {i: j for i, j in path if i is not None and j is not None}
+        expected_midi = [proto.parse_note(x) for x in args.expect.split()]
+        path = follow.align(voices, expected_midi, free_end=True)
+        th = proto.Thresholds() if args.standard else proto.Thresholds.beginner()
+        graded = {g.voice_index: g for g in follow.grade_alignment(voices, expected_midi, path, th) if g.voice is not None}
+        palette = {0: "#2a9d6f", 1: "#e0a030", 2: "#d85a30", -1: "#999999"}
         for i, v in enumerate(voices):
-            voice_bands.append((v.t0, v.t1, f"{matched[i] + 1}: {names[matched[i]]}" if i in matched else "extra", i in matched))
+            g = graded.get(i)
+            if g is None:
+                voice_bands.append((v.t0, v.t1, "extra", palette[-1]))
+                continue
+            marks = ("!" if g.wrong else "") + (("\u25b2" if g.pitch_dir > 0 else "\u25bc") * g.pitch_level) \
+                + {-1: "\u2197", 1: "\u2198", 0: ""}[g.scoop_from]
+            voice_bands.append((v.t0, v.t1, f"{g.index + 1}: {proto.midi_name(g.target)} {marks}", palette[g.colour]))
 
     pts = [(f.t, semis(f.f0), f.conf) for f in frames if f.f0 > 0]
     conf_pitches = [p for _, p, c in pts if c >= 0.8]
@@ -122,11 +132,11 @@ def main() -> None:
                                        ec="#58a" if ok else "#c40", lw=0.9 if ok else 1.6, ls="-" if ok else "--", zorder=1))
                 if not ok:
                     ax.text(t1 + 0.02, m + 0.5, f"expected {proto.midi_name(m)}: {note}", color="#c40", fontsize=9, clip_on=True)
-        for t1, t2, label, ok in voice_bands:
+        for t1, t2, label, colour in voice_bands:
             if t2 >= lo and t1 <= hi:
-                ax.axvspan(t1, t2, color="#2a9" if ok else "#999", alpha=0.13, zorder=0)
+                ax.axvspan(t1, t2, color=colour, alpha=0.18, zorder=0)
                 ax.text((t1 + t2) / 2, hi_m - 0.5, label, ha="center", va="top", fontsize=8 if kind == "full" else 10,
-                        color="#176" if ok else "#555", clip_on=True)
+                        color="#333", clip_on=True)
         shown = [(t, m, c) for t, m, c in pts if lo - 0.1 <= t <= hi + 0.1]
         weak = [(t, m) for t, m, c in shown if c < 0.8]
         good = [(t, m) for t, m, c in shown if c >= 0.8]

@@ -148,6 +148,31 @@ def main() -> bool:
     check("a note 92 cents sharp is still its note", len(matched) == 4 and not skipped and not extras,
           f"matched {sorted(matched)}, skipped {skipped}, extras {extras}")
 
+    # grading, as the app shows it (beginner preset): colours, marks and the line it ends with
+    def graded(signal, expected):
+        frames = proto.track(signal)
+        voices = follow.find_voices(frames)
+        path = follow.align(voices, expected, free_end=True)
+        return follow.grade_alignment(voices, expected, path, proto.Thresholds.beginner())
+
+    gs = graded(np.concatenate([lead] + [play(m) for m in SCALE]), SCALE)
+    check("grading: steady in-tune notes are green, the closing line counts them",
+          all(g.kind == "graded" and g.colour == 0 for g in gs) and follow.summary(gs) == "Done! 5 of 5 notes clean, 5 in tune.",
+          f"{[g.colour for g in gs]} {follow.summary(gs)}")
+    gs = graded(np.concatenate([lead, play(48), play(52, cents=57), play(53)]), [48, 52, 53])
+    check("grading: a note 57 cents sharp is red with two arrows up, not skipped",
+          gs[1].kind == "graded" and gs[1].colour == 2 and gs[1].pitch_level == 2 and gs[1].pitch_dir == 1
+          and "sharp" in follow.describe(gs[1]), f"{gs[1].kind} colour {gs[1].colour} {follow.describe(gs[1])}")
+    gs = graded(np.concatenate([lead, play(48), play(51), play(52)]), [48, 50, 52])
+    check("grading: a note a semitone off (51 for 50) is wrong, with the pitch that was played",
+          gs[1].kind == "wrong" and gs[1].wrong and abs(gs[1].played - 51) < 0.2 and gs[1].colour == 2
+          and follow.describe(gs[1]).startswith("played D#3, wanted D3"), f"{gs[1].kind} {follow.describe(gs[1])}")
+    gs = graded(np.concatenate([lead, play(48), play(50), play(53), play(55)]), SCALE)
+    check("grading: a note the player moved past is skipped (grey)", gs[2].kind == "skipped" and gs[2].colour == -1,
+          f"{[g.kind for g in gs]}")
+    gs = graded(np.concatenate([lead, play(48), play(50)]), SCALE)
+    check("grading: notes not reached yet are left alone", [g.kind for g in gs][2:] == ["unplayed"] * 3, f"{[g.kind for g in gs]}")
+
     check_scale_pack()
     return ok
 

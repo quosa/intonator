@@ -16,6 +16,17 @@ final class ParityTests: XCTestCase {
         var frames: [[Double]]
         var voices: [Expected]
         var pairs: [[Int?]]
+        struct Grade: Decodable {
+            var note: Int
+            var kind: String
+            var colour: Int
+            var heldCents: Double?
+            var pitch: Int?
+            var approach: Int?
+            var steadiness: Int?
+            var approachKind: String?
+        }
+        var grades: [Grade]
     }
 
     private func load(_ name: String) throws -> Fixture {
@@ -64,6 +75,58 @@ final class ParityTests: XCTestCase {
             }
         }
         return counts
+    }
+
+    /// The app and the prototype grade alike: streamed through AlignmentFollower with the beginner thresholds, each note
+    /// gets the kind, colour and grades the Python report (follow.py) gives it.
+    private func verifyGrades(_ name: String) throws {
+        let f = try load(name)
+        let notes = f.expected.enumerated().map {
+            ExpectedNote(id: "n\($0.offset)", pitch: SpelledPitch.spelling(midi: $0.element, in: KeySignature(fifths: 0)),
+                         onsetBeat: Double($0.offset), durationBeats: 1)
+        }
+        let frames = f.frames.map { PitchFrame(time: $0[0], frequency: $0[1], confidence: $0[2], rms: $0[3]) }
+        let follower = AlignmentFollower(notes: notes, thresholds: .beginner, hopSeconds: 0.0053)
+        var last: [Int: FollowerEvent] = [:]
+        func take(_ events: [FollowerEvent]) {
+            for e in events {
+                switch e {
+                case .graded(let i, _), .wrongPitch(let i, _), .skipped(let i): last[i] = e
+                default: break
+                }
+            }
+        }
+        var i = 0
+        while i < frames.count {
+            take(follower.process(Array(frames[i..<min(i + 4, frames.count)])))
+            i += 4
+        }
+        take(follower.finish())
+        for g in f.grades {
+            switch (g.kind, last[g.note]) {
+            case ("graded", .graded(_, let r)?):
+                XCTAssertEqual(Int(r.overall.rawValue), g.colour, "\(name) note \(g.note): colour")
+                XCTAssertEqual(Int(r.pitchGrade.rawValue), g.pitch, "\(name) note \(g.note): pitch grade")
+                XCTAssertEqual(Int(r.approachGrade.rawValue), g.approach, "\(name) note \(g.note): approach grade")
+                XCTAssertEqual(Int(r.steadinessGrade.rawValue), g.steadiness, "\(name) note \(g.note): steadiness grade")
+                XCTAssertEqual(r.heldCents ?? .nan, g.heldCents ?? .nan, accuracy: 3, "\(name) note \(g.note): held cents")
+            case ("wrong", .wrongPitch?), ("skipped", .skipped?), ("unplayed", nil):
+                break
+            default:
+                XCTFail("\(name) note \(g.note): expected \(g.kind), the app gave \(String(describing: last[g.note]))")
+            }
+        }
+    }
+
+    func testAppGradesLikeThePrototypeOnACleanScale() throws { try verifyGrades("parity-356431") }
+    func testAppGradesLikeThePrototypeOnASlurredDescent() throws { try verifyGrades("parity-356192") }
+    func testAppGradesLikeThePrototypeWithOctaveFlips() throws { try verifyGrades("parity-356437") }
+
+    /// A beginner's wobbly starts (added to the clean scale): the beginner preset must call them a wobbly start, not a
+    /// scoop, in the app and in the prototype alike.
+    func testAppGradesLikeThePrototypeWithWobblyStarts() throws {
+        try verifyGrades("parity-wobbly")
+        try verify("parity-wobbly")
     }
 
     func testRealRecordingsReportEachNoteAboutOnce() throws {
