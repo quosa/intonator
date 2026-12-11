@@ -92,6 +92,8 @@ Pizzicato: read the pitch in the first ~150 ms after the pluck (it decays fast);
 
 A note's colour is the worst of final pitch, approach and steadiness. The review keeps them separate ("in tune, but found it late").
 
+**Grading presets.** The table is the standard preset. The app uses a **beginner preset** (`GradingThresholds.beginner`): settle limits of 250 / 500 ms instead of 80 / 150, and a late settle only counts as a scoop (a slide into the note, with its hook) when the note really *started* more than 15¢ from the pitch it held. A note that starts on pitch and then wanders before settling is a wobbly start, which is not an approach problem. On four beginner scales (three violin, one viola) this took the share of red notes from 23% to 8%, while real slides, such as a note starting 40¢ sharp and sliding down over half a second, are still flagged. A strictness setting would choose between presets.
+
 ## Modes
 
 ### Wait mode (pitch only)

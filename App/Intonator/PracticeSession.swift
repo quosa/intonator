@@ -197,7 +197,9 @@ final class PracticeSession: ObservableObject {
         if currentIndex >= score.notes.count { resetResults() }
         do {
             // Resume from the current note.
-            try listener.start(notes: Array(score.notes[currentIndex...]), tuning: tuning, mode: followMode)
+            // Beginner grading for now; a strictness setting would choose between presets here.
+            try listener.start(notes: Array(score.notes[currentIndex...]), tuning: tuning, mode: followMode,
+                               thresholds: .beginner)
             listenOffset = currentIndex
             isListening = true
             feedback = nil

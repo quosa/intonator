@@ -49,8 +49,23 @@ public struct GradingThresholds: Equatable, Sendable {
     /// Frames this far (cents) from the note's pitch are tracker glitches (the estimate jumping to a
     /// subharmonic near a bow release), not playing, and are ignored for steadiness.
     public var steadinessOutlierCents: Double = 200
+    /// A late settle only counts as a scoop (a slide into the note) when the note started more than this many
+    /// cents from the pitch it held. A note that started on pitch and then wandered before settling is a wobbly
+    /// start, not an approach problem. 0 means every late settle is a scoop.
+    public var scoopMinStartCents: Double = 0
 
     public init() {}
+
+    /// For beginners: slower to call a note's approach bad (250/500 ms to settle instead of 80/150), and only a
+    /// note that really started off pitch is a scoop. On three beginner violin scales this took the share of red
+    /// notes from 23% to 8% while the real slides stay flagged (tools/prototype/dist/what_if_grading.py).
+    public static var beginner: GradingThresholds {
+        var t = GradingThresholds()
+        t.cleanSettleMs = 250
+        t.audibleSettleMs = 500
+        t.scoopMinStartCents = 15
+        return t
+    }
 }
 
 /// Analysis of one played note against its target.
@@ -134,7 +149,7 @@ public enum NoteAnalyzer {
                         }
                     }
                 }
-                if approach == .clean { approach = .scoop }
+                if approach == .clean && abs(startCents - held) > th.scoopMinStartCents { approach = .scoop }
             }
 
             var drift: Double?

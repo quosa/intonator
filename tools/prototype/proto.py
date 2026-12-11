@@ -171,6 +171,16 @@ class Thresholds:
     # subharmonic near a bow release, 17 ms or so), not playing, and are ignored for steadiness.
     # Without this, one such frame turned a perfect note into "SD 100+ cents" (10% of scale notes).
     steady_outlier: float = 200.0
+    # A late settle only counts as a scoop (a slide into the note) when the note started more than this many cents
+    # from the pitch it held; a note that started on pitch and then wandered is a wobbly start, not an approach
+    # problem. 0 = every late settle is a scoop.
+    scoop_start: float = 0.0
+
+    @classmethod
+    def beginner(cls) -> "Thresholds":
+        """Slower to call an approach bad (250/500 ms to settle instead of 80/150) and only a note that really
+        started off pitch is a scoop. On three beginner violin scales: red notes 23% -> 8%."""
+        return cls(clean_ms=250.0, audible_ms=500.0, scoop_start=15.0)
 
 
 @dataclass
@@ -277,7 +287,7 @@ def analyze_note(frames: list[Frame], target_hz: float, th: Thresholds = Thresho
                 wrong_med = float(np.median(c[a0:a1]))
                 if abs(wrong_med - held) > 2 * th.settle_tol:
                     approach, wrong = "lateCorrection", wrong_med
-            if approach == "clean":
+            if approach == "clean" and abs(start_cents - held) > th.scoop_start:
                 approach = "scoop"
         drift = None
         tail = c[i1:]
@@ -687,6 +697,25 @@ def run_checks():
     r = analyze_note(glitchy, a4)
     check("steady note with subharmonic glitch frames stays steady", r.steadiness < 3 and r.grades["steadiness"] == 0,
           f"sd={r.steadiness:.1f} {r.grades}")
+    # a note that starts on pitch, wanders +-25c for half a second and then settles: a scoop by the standard
+    # thresholds, a wobbly start (not an approach problem) for a beginner; a real slide stays a scoop either way
+    wobbly_start = np.concatenate([track_const(0, 100),
+                                   np.array([25 * math.sin(2 * math.pi * 5 * i / SR) for i in range(int(0.4 * SR))]),
+                                   track_const(0, 600)])
+    sig = synth_bowed(wobbly_start, a4)
+    r = analyze_note(track(sig), a4)
+    check("standard: a wobbly start that settles late is a scoop", r.approach == "scoop" and r.grades["approach"] == 2,
+          f"{r.approach} settle={r.settle_ms:.0f}ms start={r.start_cents:.0f}c")
+    r = analyze_note(track(sig), a4, Thresholds.beginner())
+    check("beginner: a wobbly start on pitch is not an approach problem", r.approach == "clean" and r.grades["approach"] == 0,
+          f"{r.approach} settle={r.settle_ms:.0f}ms")
+    slide = synth_bowed(np.concatenate([track_glide(-45, 0, 400), track_const(0, 600)]), a4)
+    r = analyze_note(track(slide), a4, Thresholds.beginner())
+    check("beginner: a real 400 ms slide into the note is still a scoop, a bit off",
+          r.approach == "scoop" and r.grades["approach"] == 1, f"{r.approach} settle={r.settle_ms:.0f}ms grades={r.grades}")
+    slow = synth_bowed(np.concatenate([track_glide(-45, 0, 800), track_const(0, 600)]), a4)
+    r = analyze_note(track(slow), a4, Thresholds.beginner())
+    check("beginner: an 800 ms slide is a lot off", r.approach == "scoop" and r.grades["approach"] == 2, f"settle={r.settle_ms:.0f}ms")
     check("real wobble is still unsteady", analyze_note(track(synth_bowed(
         np.array([20 * math.sin(2 * math.pi * 6 * i / SR) for i in range(int(0.6 * SR))]), a4)), a4).grades["steadiness"] == 2)
 

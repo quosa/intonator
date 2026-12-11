@@ -96,6 +96,34 @@ final class NoteAnalyzerTests: XCTestCase {
         XCTAssertEqual(r.steadinessGrade, .good)
     }
 
+    private func analyzeBeginner(_ samples: [Float], midi: Int) -> NoteResult {
+        NoteAnalyzer.analyze(frames: frames(samples), targetFrequency: hz(midi), thresholds: .beginner)
+    }
+
+    /// Starts on pitch, wanders +-25 cents for half a second, then settles: a scoop by the standard thresholds, a
+    /// wobbly start (no approach problem) for a beginner.
+    func testWobblyStartOnPitchIsNotAScoopForABeginner() {
+        let s = synth.bowed(centsTrack: track(synth.constant(0, ms: 100), synth.wobble(depth: 25, rateHz: 5, ms: 400), synth.constant(0, ms: 600)),
+                            frequency: hz(Midi.a4))
+        let standard = analyze(s, midi: Midi.a4)
+        XCTAssertEqual(standard.approach, .scoop)
+        XCTAssertEqual(standard.approachGrade, .wayOff)
+        let beginner = analyzeBeginner(s, midi: Midi.a4)
+        XCTAssertEqual(beginner.approach, .clean)
+        XCTAssertEqual(beginner.approachGrade, .good)
+    }
+
+    func testARealSlideIsStillAScoopForABeginner() {
+        let slide = synth.bowed(centsTrack: track(synth.glide(from: -45, to: 0, ms: 400), synth.constant(0, ms: 600)),
+                                frequency: hz(Midi.a4))
+        let r = analyzeBeginner(slide, midi: Midi.a4)
+        XCTAssertEqual(r.approach, .scoop)
+        XCTAssertEqual(r.approachGrade, .slightlyOff)             // 250 to 500 ms
+        let slow = synth.bowed(centsTrack: track(synth.glide(from: -45, to: 0, ms: 800), synth.constant(0, ms: 600)),
+                               frequency: hz(Midi.a4))
+        XCTAssertEqual(analyzeBeginner(slow, midi: Midi.a4).approachGrade, .wayOff)
+    }
+
     func testNoisySteadyNote() {
         let r = analyze(synth.bowed(centsTrack: synth.constant(-8, ms: 500), frequency: hz(Midi.a4), scratchMs: 30, noiseDB: -25),
                         midi: Midi.a4)
