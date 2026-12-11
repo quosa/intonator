@@ -405,7 +405,10 @@ def driver(g: NoteGrade) -> str:
     return " + ".join(names)
 
 
-DOT = {0: "🟢", 1: "🟡", 2: "🔴", -1: "⚪"}
+# Blue, yellow, red: green against red is the classic confusion for red-green colour blindness, so good is blue, and the
+# table also says the word (good / bit off / way off) next to every dot.
+DOT = {0: "🔵", 1: "🟡", 2: "🔴", -1: "⚪"}
+WORD = {0: "good", 1: "bit off", 2: "way off", -1: "-"}
 
 
 def cell(g: NoteGrade) -> str:
@@ -430,13 +433,13 @@ def report(wav: str, expected_names: str, partial: bool = False, thresholds: pro
     grades = grade_alignment(voices, exp, path, th)
 
     print(f"== what the app shows ({'beginner' if th.clean_ms > 100 else 'standard'} grading; "
-          f"🟢 in tune and clean, 🟡 a bit off, 🔴 a lot off, ▲▼ too high / low, ↗↘ slid in from below / above, ! wrong note, ⚪ skipped)")
+          f"🔵 in tune and clean, 🟡 a bit off, 🔴 a lot off, ▲▼ too high / low, ↗↘ slid in from below / above, ! wrong note, ⚪ skipped)")
     for bar in range(0, len(grades), per_bar):
         print(f"  bar {bar // per_bar + 1}:  " + "   ".join(f"{cell(g):<9}" for g in grades[bar:bar + per_bar]))
     print("  " + summary(grades))
     print()
     print("== note by note")
-    print("   #  note    at     held  pitch   approach                       steadiness       colour  comes from          what the app says")
+    print("   #  note    at     held  pitch   approach                       steadiness       colour          | comes from          what the app says")
     for g in grades:
         name = proto.midi_name(g.target)
         if g.kind == "graded" and g.result is not None and g.result.held_cents is not None:
@@ -444,12 +447,12 @@ def report(wav: str, expected_names: str, partial: bool = False, thresholds: pro
             appr = r.approach + (f" {r.settle_ms:.0f}ms (start {r.start_cents:+.0f}c)" if r.approach in ("scoop", "lateCorrection") else "")
             flags = " ".join(x for x in ("weak" if v.weak else "", "octave" if v.octave_flips > 0.1 else "") if x)
             print(f"  {g.index + 1:2d}  {name:4} {v.t0:6.2f}s {r.held_cents:+5.0f}c  {['good', 'bit off', 'way off'][r.grades['pitch']]:7} "
-                  f"{appr:30} {r.steadiness:4.1f}c {['good', 'bit off', 'way off'][r.grades['steadiness']]:7}   {DOT[g.colour]}    "
+                  f"{appr:30} {r.steadiness:4.1f}c {['good', 'bit off', 'way off'][r.grades['steadiness']]:7}   {DOT[g.colour]} {WORD[g.colour]:7} | "
                   f"{driver(g):18}  {describe(g)}{'  [' + flags + ']' if flags else ''}")
         elif g.kind == "wrong":
-            print(f"  {g.index + 1:2d}  {name:4} {g.voice.t0:6.2f}s {'':7} {'':7} {'':30} {'':5} {'':7}   {DOT[2]}    {driver(g):18}  {describe(g)}")
+            print(f"  {g.index + 1:2d}  {name:4} {g.voice.t0:6.2f}s {'':7} {'':7} {'':30} {'':5} {'':7}   {DOT[2]} {WORD[2]:7} | {driver(g):18}  {describe(g)}")
         else:
-            print(f"  {g.index + 1:2d}  {name:4} {'':7} {'':7} {'':7} {'':30} {'':5} {'':7}   {DOT[-1]}    {'':18}  {describe(g)}")
+            print(f"  {g.index + 1:2d}  {name:4} {'':7} {'':7} {'':7} {'':30} {'':5} {'':7}   {DOT[-1]} {'':7} | {'':18}  {describe(g)}")
     print()
     matched = sum(1 for g in grades if g.voice is not None)
     skipped = sum(1 for g in grades if g.kind == "skipped")

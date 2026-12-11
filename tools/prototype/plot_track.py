@@ -90,7 +90,10 @@ def main() -> None:
         path = follow.align(voices, expected_midi, free_end=True)
         th = proto.Thresholds() if args.standard else proto.Thresholds.beginner()
         graded = {g.voice_index: g for g in follow.grade_alignment(voices, expected_midi, path, th) if g.voice is not None}
-        palette = {0: "#2a9d6f", 1: "#e0a030", 2: "#d85a30", -1: "#999999"}
+        # blue / amber / red / grey: green against red is a trap for red-green colour blindness, so the band label also says
+        # the word, and the marks (arrows, hook, !) are there too
+        palette = {0: "#1f6fbf", 1: "#e0a030", 2: "#d03a20", -1: "#999999"}
+        words = {0: "good", 1: "bit off", 2: "way off"}
         for i, v in enumerate(voices):
             g = graded.get(i)
             if g is None:
@@ -98,7 +101,8 @@ def main() -> None:
                 continue
             marks = ("!" if g.wrong else "") + (("\u25b2" if g.pitch_dir > 0 else "\u25bc") * g.pitch_level) \
                 + {-1: "\u2197", 1: "\u2198", 0: ""}[g.scoop_from]
-            voice_bands.append((v.t0, v.t1, f"{g.index + 1}: {proto.midi_name(g.target)} {marks}", palette[g.colour]))
+            voice_bands.append((v.t0, v.t1, f"{g.index + 1}: {proto.midi_name(g.target)} {marks}\n{words.get(g.colour, '')}",
+                                palette[g.colour]))
 
     pts = [(f.t, semis(f.f0), f.conf) for f in frames if f.f0 > 0]
     conf_pitches = [p for _, p, c in pts if c >= 0.8]
